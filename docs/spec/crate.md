@@ -66,8 +66,11 @@ Before adding a mutation, look here for its owner.
 
 | Unit                       | The one thing it does                                         |
 |----------------------------|---------------------------------------------------------------|
+| `make_state_directories`   | Creates the state and runtime directories, mode 0700          |
 | `write_node_key`           | Creates the node key file                                     |
+| `write_anchor`             | Writes the trust anchor, once                                 |
 | `append_fleet_statement`   | Adds a verified statement's two files to the fleet log        |
+| `hold_fleet_statement`     | Copies a statement into `fleet/fork/` or `fleet/held/` (`fleet.md`) |
 | `write_statement_draft`    | Writes a statement skeleton, payload, or attached signature for the operator |
 | `append_custody_event`     | Appends one event to the custody log                          |
 | `append_record_entry`      | Appends one entry to the record                               |
@@ -78,7 +81,9 @@ Before adding a mutation, look here for its owner.
 | `start_tool`               | Starts a tool's program with given arguments, environment, and streams, and returns a handle that waits for it |
 | `stop_tool`                | Stops a tool that `start_tool` started (a cut-off stream, a command past its limit) |
 | `make_stream_directory`    | Creates the directory that holds one stream's files on the serving node |
-| `remove_stream_directory`  | Removes that directory when the stream ends |
+| `write_stream_file`        | Stores one input file of a stream in that directory           |
+| `remove_stream_directory`  | Removes that directory when the stream ends                   |
+| `write_output_file`        | Writes a stream's output to the file the caller named, in the front |
 | `call_gpg_agent`           | One Assuan exchange with a real `gpg-agent`                   |
 | `call_ssh_agent`           | One connection to a real `ssh-agent` carrying the messages of one step or one inventory |
 | `write_scratch_file`       | Writes a short-lived file a tool must read (a signature to verify, an allowed-signers list), removed when its guard drops |
@@ -113,8 +118,9 @@ finish.
   apart after parsing.
 - A request that has passed the performer's checks is a different type from one that has
   not; only the checked type can be performed or recorded as performed.
-- A payload with its verified signatures is a different type from raw bytes; parsing is
-  only offered on the verified type.
+- A payload that has only been read far enough to find who claims to have signed it is a
+  different type from one whose signatures have counted; only the second can be acted
+  on.
 - Secrets (node private keys, connection keys, an opened answer) are held in types that
   wipe themselves when dropped and that do not implement `Debug` or `Display`.
 - Parsing and validating are separate: `serde` reads the shape, a second pass checks

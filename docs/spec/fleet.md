@@ -52,7 +52,7 @@ deleted by pqp.
 ## The body
 
 The body is TOML. TOML puts plain keys before the first table, so the lists (`ban`,
-`drop-fleet-key`, `remove-node`, `unpin-key`) come before any `[[…]]` section.
+`remove-node`, `unpin-key`) come before any `[[…]]` section.
 
 | Field            | Type             | Required        | Meaning and limits                              |
 |------------------|------------------|-----------------|-------------------------------------------------|
@@ -62,7 +62,6 @@ The body is TOML. TOML puts plain keys before the first table, so the lists (`ba
 | `issued`         | time             | yes             | When the owner wrote it; never earlier than the statement before |
 | `note`           | string           | no              | For people; at most 500 bytes                   |
 | `ban`            | list of labels   | no              | Algorithm labels banned from this statement on  |
-| `drop-fleet-key` | list of versions | no              | Fleet key versions removed                      |
 | `remove-node`    | list of names    | no              | Nodes removed                                   |
 | `unpin-key`      | list of names    | no              | Pinned keys removed                             |
 | `[[algorithm]]`  | tables           | no              | Algorithms admitted, or admitted entries replaced |
@@ -281,10 +280,10 @@ value = "<the raw signature, base64>"
 | `version` | version | yes      | The fleet key version that signed                           |
 | `value`   | base64  | yes      | The raw signature over the signed bytes (`architecture.md`, "Signed bytes", kind `statement`) |
 
-A file is malformed when it has any other field, two entries for one version, or an
-entry whose version is neither a fleet key version of the state before the statement nor
-one the statement adds. A signature by a version the statement removes may be present;
-it is neither required nor checked.
+A file is malformed when an entry has any other field or lacks one, or when two entries
+name one version. Whether each entry's version is one that may sign is judged later, by
+the rule under "Who must sign". A signature by a version whose algorithm the statement
+bans may be present; it is never required.
 
 ## Fleet state
 
@@ -308,7 +307,6 @@ How each change alters the state, and when the change is refused:
 | `[[algorithm]]`  | A new label is admitted; an admitted label's entry is replaced | The label is banned; or a tool name would map to two admitted labels for one engine kind |
 | `ban`            | The label becomes banned; its `engine` tables are kept for reports | The label is not admitted now (unknown, or banned already) |
 | `[[fleet-key]]`  | The version is added                             | The algorithm is not a shipped signature algorithm; `public` has the wrong length; the fleet key would have two versions under one algorithm |
-| `drop-fleet-key` | The version is removed                           | No such version                                   |
 | `[[node]]`       | The node is enrolled, or its entry is replaced   | The entry breaks a rule under "`[[node]]`" or "Rules that hold for every name" |
 | `remove-node`    | The node's entry is removed                      | No such node                                      |
 | `[[key]]`        | The key is pinned, or its entry is replaced      | The name begins with `node/`; the entry breaks a rule above |
@@ -347,13 +345,14 @@ admitted" (`engines.md`).
 Judged against the state after statement N, for a candidate statement N+1:
 
 1. Let `old` be the fleet key versions allowed in the state after N.
-2. Let `removed` be the versions in `old` that the candidate names in `drop-fleet-key`
-   or whose algorithm it names in `ban`.
+2. Let `removed` be the versions in `old` whose algorithm the candidate names in `ban`.
+   A ban is the only way a fleet key version stops being a signer.
 3. Let `kept` be `old` without `removed`. Let `added` be the candidate's
    `[[fleet-key]]` versions.
 4. The candidate is validly signed when both hold:
-   - every version in `kept` and every version in `added` has a signature in the
-     signatures file that verifies over the signed bytes;
+   - the signatures file has no entry for a version outside `old` and `added`; every
+     version in `kept` and every version in `added` has an entry that verifies over the
+     signed bytes;
    - `kept` has more than half as many versions as `old` (twice the size of `kept` is
      greater than the size of `old`).
 
@@ -371,7 +370,6 @@ Worked cases, with fleet key versions E (`ed25519`), M (`ml-dsa-65`), and S
 | Someone holding only E bans `ml-dsa-65` and `slh-dsa-sha2-128s` in one statement | E, M, S | M, S | E | E | Refused: 1 of 3 is not more than half |
 | The same person bans only `ml-dsa-65`             | E, M, S | M         | E, S   | E, S      | Refused: S has not signed      |
 | After the ban of `ed25519`, a further ban         | M, S    | M         | S      | S         | Refused: 1 of 2 is not more than half |
-| Replace a lost E with E′ in one statement         | E, M, S | E         | M, S   | M, S, E′  | Valid when all three sign      |
 
 Consequences an implementer can rely on: the fleet key never has fewer than two allowed
 versions; with exactly two, both must sign every statement and neither can be removed
@@ -389,7 +387,7 @@ The checks run in this order and stop at the first failure.
 | 2  | The statement is offered as serial N+1. A serial at or below N with the digest the node already has there is dropped silently; with another digest it goes to "Forks". A serial above N+1 is not checked; the node fetches the ones between first. | `out-of-order` |
 | 3  | Statement 1 only: the body's digest equals the anchor                          | `anchor-mismatch` |
 | 4  | The signatures file parses and is not malformed                                | `bad-signatures` |
-| 5  | Serial 2 and up: count the versions in `old` whose signature verifies over the signed bytes. The count is more than half the size of `old`. | `no-majority` |
+| 5  | Serial 2 and up: among the entries whose version is in `old`, count those whose signature verifies over the signed bytes; an entry that does not verify is not counted. The count is more than half the size of `old`. | `no-majority` |
 | 6  | The body parses as TOML, has `format = 1`, has no field this version does not know, has no value outside a fixed set this version knows (a `form`, a policy operation, a policy dialect, the seal algorithm), and names no shipped algorithm this version does not ship where one is required | `unreadable` |
 | 7  | `serial` is N+1; `previous` is the digest of statement N (absent for statement 1); `issued` is not earlier than statement N's; every name, label, and version matches its pattern; `note` is within its limit | `bad-field` |
 | 8  | Every change passes its row under "Fleet state", and the statement makes at least one change | `bad-change` |
@@ -576,7 +574,7 @@ Neither command writes an anchor on a node that has one.
 ## After a ban of a shipped signature algorithm
 
 The fleet key is left with two allowed versions. Both sign every statement, and neither
-can be banned or dropped. The fleet keeps working as configured and can still be changed.
+can be banned. The fleet keeps working as configured and can still be changed.
 
 The count comes back to three with a pqp release that ships another signature algorithm:
 
@@ -586,9 +584,9 @@ The count comes back to three with a pqp release that ships another signature al
 3. The owner issues one statement that admits the new label and adds the version in
    `[[fleet-key]]`. It is signed by the two old versions and the new one.
 
-A version that is lost, not broken, is replaced without a release: one statement drops
-it and adds a new version under the same algorithm, signed by the other two and the new
-one.
+A version that is lost, not broken, is handled the same way, as the philosophy says:
+the other two ban its algorithm and carry on. That bans the algorithm for every key in
+the fleet, so the fleet key's private parts deserve the care that makes this rare.
 
 `pqp-agent fleet status` shows the count of allowed fleet key versions and warns when it
 is below three.
@@ -642,11 +640,14 @@ tool names; nodes with no allowed sign version; pinned keys with no allowed vers
     performing; the node still asks, gossips, and serves the log it can read.
 12. A node checks its whole log from the anchor at every start.
 13. Limits: 4 MiB for a body, 64 KiB for a signatures file.
-14. A signature by a version the statement removes is ignored without being checked.
+14. A signature by a version the statement bans is never required. Before the body is
+    read it counts toward the majority if it verifies; after, it is not looked at.
 15. The names of the statement checks (`too-large` and the rest) are local diagnostics.
     They are not request reason codes.
 16. `pqp-agent fleet payload` prints which versions must sign, so the owner does not
     work the rule out by hand.
+17. A fleet key version leaves only by a ban of its algorithm, as the philosophy states.
+    There is no way to remove one version and keep its algorithm.
 
 ## Not verified
 

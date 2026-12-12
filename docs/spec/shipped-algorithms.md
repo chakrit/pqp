@@ -273,7 +273,7 @@ fixed value in a node's entry, never a label, and cannot be banned.
 
 No software changes at any of these bans. After one, the count of sound algorithms is
 lower, and bringing it back is a pqp release that ships a replacement, installed without
-hurry (`fleet.md`, "After a ban of a shipped algorithm").
+hurry (`fleet.md`, "After a ban of a shipped signature algorithm").
 
 **Both halves banned.** Nothing pqp contains protects a connection or a sealed answer any
 longer. A node whose fleet state bans both still completes the handshake and the fleet

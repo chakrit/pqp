@@ -35,6 +35,11 @@ While `run` is running it is the only writer of the fleet log, the custody log, 
 record. The commands that write state directly (`init`, `fleet found`, `fleet join`)
 refuse to run when the control socket answers.
 
+Some commands only read the node's files and need no running `pqp-agent`: `fleet new`,
+`fleet payload`, and `fleet attach` read `fleet/` to derive the fleet state a draft is
+checked against; `fleet log` reads `fleet/`; `record` reads `record/`. Every other
+command talks to `run` over the control socket.
+
 ## `agent.toml`
 
 ```toml
@@ -65,6 +70,9 @@ No port is built in: the owner's machines assign ports per project. The node's n
 not configured; a node learns its name by finding its own public keys among the enrolled
 nodes in the fleet state. An unknown key, a missing required key, or a value of the wrong
 shape stops `run` with the file, the key, and the reason.
+
+In every path value of this file, a leading `~/` is the home directory of the user
+running the program that reads it. Nothing else is expanded.
 
 `pqp` and `pqssh` read the same file, only for their own engine's table: whether the
 tool's data side is on this machine and where its program is.
@@ -118,16 +126,37 @@ A connection carries one conversation, chosen by the client's first message. An 
 
 ### `status`, `table`
 
-| Client sends                                  | `pqp-agent` replies                                   |
-|-----------------------------------------------|-------------------------------------------------------|
-| `{"type":"status"}`                           | `{"type":"status", …}`: node name or null, enrolled or not, fleet log position, the count of allowed fleet key versions, any fork, any held statement, connected peers, engines with their sides, whether an approval surface is attached, the shipped algorithms and which are banned |
-| `{"type":"table","of":"nodes"}`               | One row per node in the advertisement table           |
-| `{"type":"table","of":"keys"}`                | The key report of `keys.md`                           |
-| `{"type":"table","of":"engines"}`             | One row per node and engine kind: sides, tool versions, the tool's algorithm names and the label each maps to |
-| `{"type":"table","of":"fleet"}`               | One row per statement: serial, issued, note, digest   |
+The client sends `{"type":"status"}` and gets one `status` message with these fields:
 
-Replies are a single `J` frame, except tables, which are a `rows` message per 100 rows
-and a final `end` message.
+| Field         | Type            | Content                                                     |
+|---------------|-----------------|-------------------------------------------------------------|
+| `node`        | string or null  | This node's name; null while unenrolled                     |
+| `fleet`       | object          | `serial` and `digest`: the fleet log position               |
+| `anchor`      | digest          | The trust anchor                                            |
+| `fleet-keys`  | array           | Per fleet key version: `version`, `algorithm`, `allowed` (boolean) |
+| `forks`       | array           | Serials at which a fork was seen (`fleet.md`, "Forks")      |
+| `held`        | integer or null | The serial of a held statement this pqp cannot read         |
+| `peers`       | array           | Per configured peer: `address`, `node` (string or null), `connected` (boolean) |
+| `engines`     | array           | This node's `engines` objects, as in its advertisement (`link.md`) |
+| `surface`     | boolean         | Whether an approval surface is attached                     |
+| `algorithms`  | array           | The lines of `shipped-algorithms.md`, "What `pqp-agent status` reports", each as `line`, `shows`, and `warning` (string, empty when none) |
+| `warnings`    | array           | Every other warning, as strings                             |
+
+The client sends `{"type":"table","of":T}` and gets the rows of that table:
+
+| `of`      | A row holds                                                                  |
+|-----------|------------------------------------------------------------------------------|
+| `nodes`   | `node`, `addresses`, `fleet` (`serial`, `digest`), `issued`                  |
+| `keys`    | The columns of the key report (`keys.md`, "The key report"), under their column names in lower case; then the pinned versions no node claims and this node's `not adopted` keys, each row marked by a `kind` of `claim`, `unclaimed`, or `not-adopted` |
+| `engines` | `node`, `kind`, `data`, `keys`, and `algorithms`: an array of `name` (the tool's) and `label` (the fleet's, or empty) |
+| `fleet`   | `serial`, `issued`, `note`, `digest`, and `changes`: an array of short strings, one per change |
+
+Rows arrive as `{"type":"rows","rows":[…]}` messages of at most 100 rows each, followed
+by `{"type":"end"}`.
+
+A conversation that `pqp-agent` will not hold, here and below, is answered with
+`{"type":"refused","code":C,"text":S}` and closed. `code` is a reason code of
+`requests.md` where one applies, and otherwise empty with the reason in `text`.
 
 ### `session`
 
@@ -153,16 +182,33 @@ During a session:
 | client to agent  | `{"type":"unsigned","n":N,"text":S}`                       | The client could not sign; the request fails with the reason code for that |
 | agent to client  | `{"type":"notice","code":C,"text":S}`                      | A request of this session was refused or failed, with its reason code (`requests.md`); fronts print it on standard error |
 | agent to client  | `{"type":"waiting","for":F,"at":NODE}`                     | A request of this session waits for an approval or an engine at that node (`link.md`, "`request`"); fronts print it on standard error |
-| client to agent  | `{"type":"ask","n":N,"operation":O,"key":K,"dialect":D,"input":B,"description":S}` | Make a request that does not come from a tool socket (the management verbs) |
-| agent to client  | `{"type":"answer","n":N,"outcome":{…},"output":B}`         | Its outcome and opened answer   |
+| client to agent  | `{"type":"ask","n":N,"operation":O,"key":{…},"dialect":D,"input":B,"description":S,"performer":NODE}` | Make a request that does not come from a tool socket (the management verbs); fields below |
+| agent to client  | `{"type":"answer","n":N,"outcome":{…},"output":B}`         | Its outcome, parsed, and the opened answer in base64 (absent when there is none). A request that fails before any outcome is answered with a `notice` carrying the same `n` |
 
 `pqp-agent` waits 5 seconds for `signed` (a signature by a local tool takes well under a
 second; a hardware key that needs a touch belongs to an approver, not an asker) and then
 fails the request.
 
+The fields of `ask`:
+
+| Field         | Content                                                                    |
+|---------------|----------------------------------------------------------------------------|
+| `operation`   | `generate`, `rotate`, `retire`, or `publish`                               |
+| `key`         | `name`, and `version` where the command names one. Without a `version`, `pqp-agent` fills it in: the name's newest unretired version for `rotate`, its current version for `publish` (`keys.md`). `generate` has none; `retire` must give one |
+| `dialect`     | The management dialect, `gpg` or `ssh-keygen`. For `generate` the command gives it from `--engine`; for the others it may be null and `pqp-agent` takes it from the claim that holds the version |
+| `input`       | The verb's JSON parameters (`keys.md`), base64                             |
+| `description` | Text for the request's `description`                                       |
+| `performer`   | Normally null: `pqp-agent` routes by key. `pqp-agent key retire` sets it to each holder in turn, because retiring is done by every holder; `pqp-agent` refuses a node that routing would not list as a candidate |
+
 A tool connection belongs to a session when it arrives on that session's tool socket
 or, for GnuPG, carries the session's token the way `gpg.md` defines. A tool connection
 that belongs to no session asks as the node.
+
+**Sessions for streams served here.** A node that serves a stream makes a session
+itself, without the control socket, for the tool it runs: the session's asker is the
+stream's asker, whatever it is (a pinned key, or `node/<name>` of the asking node), and
+its `sign` messages go down the stream instead of to a local client (`link.md`, "A
+private-key step on the serving node"). It ends when the stream ends.
 
 ### `stream`
 
@@ -194,10 +240,10 @@ The approval surface; see "Approval" below.
 
 ### `submit`, `adopt`
 
-| Client sends                                              | Effect                                        |
+| Client sends                                              | Effect and reply                              |
 |-----------------------------------------------------------|-----------------------------------------------|
-| `{"type":"submit","body":B,"signatures":B}`               | Check the statement (`fleet.md`), append it, spread it. Replies `accepted` with the serial, or `refused` with the failed check |
-| `{"type":"adopt","key":NAME,"engine":KIND,"handle":B}`    | Record that a key already in a local engine goes by this name (`keys.md`). Replies `adopted` with the version, or `refused` |
+| `{"type":"submit","body":B,"signatures":B}`               | The two files of a statement, base64. `pqp-agent` checks the statement (`fleet.md`, "Checking a statement"), appends it, and tells its gossip peers. Replies `{"type":"accepted","serial":N,"digest":D}`, or `refused` with an empty `code` and the failed check's name and detail in `text` |
+| `{"type":"adopt","key":NAME,"engine":KIND,"handle":B}`    | `handle` is the handle's bytes in base64; the command converts from the form the adapter file gives for a command line. `pqp-agent` records that a key already in a local engine goes by this name (`keys.md`, "`pqp-agent key adopt`"). Replies `{"type":"adopted","key":NAME,"version":V}`, or `refused` with an empty `code` and the reason in `text` |
 
 ## Asking as a pinned key
 
@@ -233,7 +279,7 @@ control socket does not answer (for commands that need `run`).
 
 | Command                                        | Does                                                        |
 |------------------------------------------------|-------------------------------------------------------------|
-| `pqp-agent fleet new [--first] [--out FILE]`   | Writes the skeleton of the next statement with `serial`, `previous`, and `issued` filled in, for the operator to edit. `--first` writes a first statement's skeleton and needs no `run` |
+| `pqp-agent fleet new [--first] [--out FILE]`   | Writes the skeleton of the next statement with `serial`, `previous`, and `issued` filled in, for the operator to edit. `--first` writes a first statement's skeleton |
 | `pqp-agent fleet payload FILE [--out FILE]`    | Checks the body as far as it can be checked unsigned (`fleet.md`), writes the exact bytes to sign, and prints each fleet key version that must sign, with its identifier and algorithm |
 | `pqp-agent fleet attach FILE --version ID SIGNATURE` | Adds a raw signature file to the statement's signatures file, after verifying it |
 | `pqp-agent fleet submit FILE`                  | Sends the statement and its signatures to `run`             |

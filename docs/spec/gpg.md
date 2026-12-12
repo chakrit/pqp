@@ -317,7 +317,8 @@ They give four keys with the names `ed25519`, `cv25519`, `ky768_cv25519` and han
 
 ## Management (duty 7)
 
-Every command runs against the keys home within `MANAGE_LIMIT`, with this prefix:
+Every command runs against the keys home, `generate` and `rotate` within `MANAGE_LIMIT`
+and `publish` within `STEP_LIMIT` (`requests.md`), with this prefix:
 
 ```
 <program> --homedir <keys-home> --batch --pinentry-mode loopback --passphrase '' \

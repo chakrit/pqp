@@ -63,15 +63,19 @@ it before anything else is built on it.
 
 ### 2. Fleet log
 
-Specs: `fleet.md`, `policy.md` (types only), `agent.md` (the `fleet` commands, `init`).
+Specs: `fleet.md`, `policy.md` (types only), `agent.md` (file locations, `init`, and the
+`fleet` commands that work on files).
 
-Build: `fleet`; `append_fleet_statement`, `write_statement_draft`; `pqp-agent init`,
-`pqp-agent fleet new | payload | attach | submit | log | status`, working on the local
-log only.
+Build: `fleet`; `config` (the file locations); `command` for `pqp-agent init` and
+`pqp-agent fleet new | payload | attach | found | join | log`, which read and write the
+node's files directly; `make_state_directories`, `write_anchor`,
+`append_fleet_statement`, `hold_fleet_statement`, `write_statement_draft`. `fleet submit`
+and `fleet status` need the running program and come in slice 4.
 
-Done when: the unit tests for every statement check and the three signature cases pass,
-and an ignored test walks the operator's workflow with the real OpenSSL command line
-from a first statement through a ban.
+Done when: the unit tests for every statement check and every worked signature case
+pass, and an ignored test walks the operator's workflow with the real OpenSSL command
+line from founding a fleet through a ban, appending the later statements by calling
+the library.
 
 ### 3. Connections
 
@@ -91,7 +95,9 @@ Specs: `link.md` (advertisements, gossip, routing), `keys.md` (claims, the custo
 the key table), `engines.md` (inventory), `agent.md` (`run`, `status`, `nodes`, `keys`,
 `engines`, the control socket's read-only messages).
 
-Build: `gossip`, `key`, `route`, `control`, `daemon`, `config`, the fake engine;
+Build: `gossip`, `key`, `route`, `control`, `daemon`, the rest of `config`
+(`agent.toml`), `engine` with the fake engine, `command` for the reports and for `fleet
+submit` and `fleet status`;
 `append_custody_event`, `bind_local_socket`, `remove_local_socket`.
 
 Done when, in the mesh harness: three nodes each end with the same table; a claim that
@@ -152,7 +158,9 @@ through the standing socket, and a real `sshd` serves with a host key held throu
 Specs: `link.md` (the stream conversation), `gpg.md` and `openssh.md` (option lists,
 the fronts' stream shape), `policy.md` (stream rules).
 
-Build: duty 8 in both adapters; the stream client in `front`; nested key steps.
+Build: duty 8 in both adapters; the stream client in `front`; nested key steps;
+`make_stream_directory`, `write_stream_file`, `remove_stream_directory`,
+`write_output_file`.
 
 Done when: the stream items of layer 3 pass; layer 5 passes through the stream shape;
 end to end, a file larger than memory is signed through a stream and the cut-off case

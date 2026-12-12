@@ -89,7 +89,8 @@ including its own. For a claim from node N, in this order:
    different `key`. When one does, every claim of that version is ignored as
    `name-conflict` until only one name claims it.
 
-An ignored claim is never used for routing or lookup. It stays visible in the key
+An ignored claim is never used for routing or lookup. The four words above are report
+words, not reason codes (`requests.md` owns those). The claim stays visible in the key
 report with its reason, so the operator can see what a node announced.
 
 An accepted claim then has a standing, derived on every read and never stored:
@@ -187,7 +188,8 @@ re-issues its advertisement:
    is removed.
 4. An inventory key that matches no entry is not claimed and no request on it is
    accepted. It is listed for the operator by `pqp-agent keys` on that node as
-   `not adopted`, with its handle and the tool's name for its algorithm.
+   `not adopted`, with its handle, its public part, and the tool's name for its
+   algorithm.
 
 ## `pqp-agent key adopt`
 

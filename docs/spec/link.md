@@ -21,7 +21,7 @@ envelope, the outcome, and the reason codes are `requests.md`'s; the custody cla
 | `ALIVE_EVERY`      | 5 s              | How long an end may write nothing before it writes `alive`    |
 | `IDLE_LIMIT`       | 15 s             | Three missed `alive`s                                         |
 | `NESTED_SIGN_LIMIT`| 10 s             | The front's 5 s to sign (`agent.md`) and the way there and back |
-| `ADVERT_EVERY`     | 30 s             | Given in `architecture.md`                                    |
+| `ADVERT_EVERY`     | 30 s             | A change is announced at once; this is only the heartbeat that lets `ADVERT_EXPIRY` notice a stopped node within 90 s |
 | `ADVERT_EXPIRY`    | 90 s             | Three periods: one lost advertisement and 30 s of clock difference are survived |
 | `RETRY_FIRST`      | 1 s              | First wait before dialing a peer again                        |
 | `RETRY_MAX`        | 30 s             | The wait doubles up to one advertisement period               |
@@ -290,6 +290,12 @@ connection and dials the peer again; the fleet exchange of the new connection br
 statements, and the new connection reopens `gossip`. A `position` at or below the
 reader's is ignored.
 
+**A hint is followed once.** A node keeps, per peer, the last position it tried to reach
+through that peer. A hint naming that same position again is ignored. So a node that
+holds a statement it cannot read, or whose log has diverged from a peer's, redials once
+for each new position the peer reaches and not in a loop. The same rule covers the
+advertisement hint under "The advertisement table".
+
 A gossip connection that ends is dialed again by its initiator ("Peers").
 
 ### `request`
@@ -500,7 +506,7 @@ It is the single source for routing, for the custody table and the key report
   algorithms survives the ban of one.
 - An entry whose `fleet.serial` is above this node's is a hint that this node is behind.
   It dials that node; the fleet exchange brings the statements; it then sends `leave`
-  with `finished`.
+  with `finished`. The hint is followed once per position ("`gossip`").
 
 ## Gossip
 
@@ -569,9 +575,10 @@ algorithm label:
 3. Keep those for which policy, as a prediction, does not say Refused for `generate`.
 4. Order them.
 
-**No candidate.** The request fails at once, before anything is signed or sent, with
-`no-performer`; its detail names the step that removed the last candidates and, for a
-policy step, the code of policy's condition (`requests.md`, "The asking node", step 2).
+**No candidate.** The request fails at once, before anything is signed or sent. When a
+policy step removed the last candidates, the reason code is the code of policy's
+condition (`requests.md`, "The asking node", step 2, and the table under check 15);
+otherwise it is `no-performer`, and the detail names the step that removed them.
 
 **A candidate that cannot be reached.** If the connection fails at any point before the
 `request` or `stream` message is written, the asking node takes the next candidate and

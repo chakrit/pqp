@@ -363,7 +363,7 @@ runs a tool, with an environment holding only `HOME` and, where shown, `SSH_AUTH
   pqp never creates them, and `retire` leaves them loaded (OpenSSH removes a token's
   keys only all together), unclaimed and unserved.
 
-## The `sshsig` form (duty 9)
+## Mesh signatures: the `sshsig` form (duty 9)
 
 An `sshsig` mesh signature is the armored signature file `ssh-keygen -Y sign` writes,
 from `-----BEGIN SSH SIGNATURE-----` to the final newline, unchanged. In a mesh
@@ -473,12 +473,15 @@ caller's own machine. A caller whose own configuration names private key files g
    node will. Refused: print `pqssh: command-not-allowed: <the argument and why>` and
    exit 255.
 4. Open a `stream` conversation on the control socket with dialect `ssh` and the
-   command line as `argv` (`agent.md`, "`stream`"). `pqp-agent` picks the serving node
+   command line as `argv` (`agent.md`, "`stream`"). The stream request's `input` is the
+   UTF-8 JSON `{"argv": [<arguments>]}`, the caller's arguments unchanged, as for the
+   `gpg` dialect (`gpg.md`). `pqp-agent` picks the serving node
    and carries the stream (`link.md`).
 5. Copy standard input to channel 0 until it ends, then close the channel; write
    channel 1 to standard output and channel 2 to standard error as they arrive; answer
    `sign` messages as in the local shape.
-6. On the final frame, exit with the engine's exit status. On a refusal, a mesh failure,
+6. On the final frame, exit with the engine's exit status, or with 255 when the
+   outcome's `exit` says a signal ended it. On a refusal, a mesh failure,
    or a stream that ends before its final frame (`cut-off`), print `pqssh: <code>:
    <detail>` and exit 255. Output already written stays written; acting on it is the
    caller's choice.

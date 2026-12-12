@@ -132,10 +132,10 @@ it, each signed by the fleet key. A node holds the whole chain and derives the f
 state by reading it in order.
 
 A statement counts when every fleet key version allowed before it has signed it, except
-versions the statement itself removes, and the signers are more than half of the
-versions allowed before it. The second condition is what stops someone who has broken
-one algorithm from banning all the sound ones in a single statement. `fleet.md` has the
-exact rule.
+versions whose algorithm the statement itself bans, and the signers are more than half
+of the versions allowed before it. The second condition is what stops someone who has
+broken one algorithm from banning all the sound ones in a single statement. `fleet.md`
+has the exact rule.
 
 The log is not secret and verifies itself from its first statement, so any node gives it
 to anyone who connects, before knowing who they are. A node that learns of a newer
@@ -210,10 +210,12 @@ Life of a key step, the common case:
    the tool that holds that key. When no asker was named, the node asks as itself and
    `pqp-agent` signs with the node key.
 6. `pqp-agent` connects to the performer and sends the signed request.
-7. The performer checks, in this order and refusing at the first failure: its fleet
-   state is not behind the request's; the request is unexpired, unseen, and addressed to
-   it; the asker's signature counts; no algorithm involved is banned; a policy rule
-   allows it; and the approval that rule asks for is present.
+7. The performer checks, in this order and refusing at the first failure: the request
+   is well formed and addressed to it; its own fleet state is not behind the request's;
+   the request is unexpired and unseen; the asker's signature counts; the key is in its
+   custody and no algorithm involved is banned; the step's bytes match what the request
+   says; a policy rule allows it; and the approval that rule asks for is present.
+   `requests.md` has the exact list.
 8. Where approval is missing, the performer asks for it: an `approve` request, itself an
    ordinary request, routed to a node that holds the approver's key and has an approval
    surface attached. The owner consents there and the approver's key signs the original
@@ -278,7 +280,7 @@ format.
 
 | Act     | How it happens here                                                             |
 |---------|---------------------------------------------------------------------------------|
-| Ban     | The owner issues a fleet statement banning an algorithm label. Each node applies it the moment it has the statement, and refuses requests, custody claims, and signatures under that label. Nothing is installed. |
+| Ban     | The owner issues a fleet statement banning an algorithm label. Each node applies it the moment it has the statement: it performs no operation with a key under that label and counts no signature under it. Custody claims under it stay visible in reports, marked banned. The two things still accepted for such a key are `rotate` and `retire`, which do not use it; they are how a fleet leaves the algorithm. Nothing is installed. |
 | Plug    | The operator installs or upgrades tools where needed and admits the replacement algorithm in a statement that names it for each tool. `pqp-agent engines` shows which nodes can now use it. |
 | Migrate | `pqp-agent migrate` sends a `rotate` request for each key name whose newest version is under a banned algorithm, and prints the names that still have none under an allowed one. |
 
@@ -292,8 +294,10 @@ These hold in every spec file.
 
 - **Signed bytes.** A signature is over the ASCII line `pqp-v1 <kind>` followed by a
   newline and then the payload exactly as transmitted or stored. Kinds: `statement`,
-  `request`, `approval`, `outcome`, `advert`, `handshake`. Verify first, parse after,
-  and never re-encode a payload to check its signature.
+  `request`, `approval`, `outcome`, `advert`, `handshake`. A payload is read before its
+  signature is checked only to find who claims to have signed it; nothing in it is
+  acted on until that signature counts. A payload is never re-encoded to check its
+  signature.
 - **Mesh signature.** A JSON object with `key` (name), `version`, `form`, and `value`.
   Forms: `pqp` (a raw signature under a shipped algorithm, for node keys), `sshsig`
   (made and checked by OpenSSH's tools), `openpgp` (made and checked by GnuPG's tools).

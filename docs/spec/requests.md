@@ -18,8 +18,9 @@ and the limits on time and size. Frames and conversations are in `link.md`; poli
 | `MANAGE_LIMIT`    | 300 s     | Key generation on a card (see "Not verified")                |
 | `INPUT_MAX`       | 256 KiB   | The largest message `ssh-agent` accepts (`../vendor/openssh.md`, `AGENT_MAX_LEN`) |
 | `REQUEST_MAX`     | 400 KiB   | `INPUT_MAX` in base64 plus the other fields                  |
-| `APPROVE_MAX`     | 1 MiB     | An `approve` request, whose input is a whole envelope        |
 | `ENVELOPE_MAX`    | 2 MiB     | The largest request plus its signatures and approvals        |
+| `APPROVE_MAX`     | 3 MiB     | An `approve` request, whose input is a whole envelope of up to `ENVELOPE_MAX`, in base64 |
+| `APPROVE_ENVELOPE_MAX` | 5 MiB | The envelope of an `approve` request: `APPROVE_MAX` in base64 plus signatures; below `link.md`'s `JSON_FRAME_MAX` |
 | `SIGNATURES_MAX`  | 16        | Signature objects in one list; a name has few versions       |
 | `SIGNATURE_VALUE_MAX` | 24 KiB | Above the largest shipped signature and any tool's           |
 | `DESCRIPTION_MAX` | 256 bytes | One line a person reads on an approval surface               |
@@ -37,7 +38,7 @@ unknown field makes it malformed.
 | `key`         | object | `name` (key name) and `version` (version identifier)             |
 | `operation`   | enum   | `sign`, `decrypt`, `stream`, `approve`, `generate`, `rotate`, `retire`, `publish` |
 | `dialect`     | enum   | A dialect label (`architecture.md`), restricted per operation below |
-| `input`       | base64 | The operation's input bytes; at most `INPUT_MAX` decoded, except for `approve` |
+| `input`       | base64 | The operation's input bytes; at most `INPUT_MAX` decoded; for `approve`, at most `ENVELOPE_MAX` decoded |
 | `performer`   | string | Node name                                                        |
 | `receiver`    | string | Node name                                                        |
 | `expires`     | time   | Last moment the request is acceptable                            |
@@ -116,7 +117,8 @@ The other operations differ in these fields only:
 ## The envelope
 
 What travels and what is recorded is the envelope: one JSON object, at most
-`ENVELOPE_MAX` bytes, no unknown field.
+`ENVELOPE_MAX` bytes (`APPROVE_ENVELOPE_MAX` when its request is an `approve`), no
+unknown field.
 
 | Field        | Type   | Meaning                                                           |
 |--------------|--------|-------------------------------------------------------------------|
@@ -164,10 +166,10 @@ and a list of mesh signature objects.
 7. Verify each allowed version's object against the version's `public` from the fleet
    state:
    - `pqp`: `shipped-algorithms.md`, "Verifying".
-   - `sshsig`: `openssh.md`, "Mesh signatures". A node with no OpenSSH data side refuses
-     with `no-engine-for-form`.
-   - `openpgp`: `gpg.md`, "Mesh signatures". A node with no GnuPG data side refuses with
-     `no-engine-for-form`.
+   - `sshsig`: `openssh.md`, "Mesh signatures: the `sshsig` form (duty 9)". A node with
+     no OpenSSH data side refuses with `no-engine-for-form`.
+   - `openpgp`: `gpg.md`, "Mesh signatures: the `openpgp` form (duty 9)". A node with no
+     GnuPG data side refuses with `no-engine-for-form`.
    Any that does not verify: refused (`signature-invalid`).
 
 The signature counts when step 7 passes for every allowed version.
@@ -256,7 +258,8 @@ to reason codes as follows:
 ## Reason codes
 
 Every refusal and failure anywhere in pqp carries one of these codes and a `detail`
-string for people. No other file adds a code. Kind is the failure kind of
+string for people. No other file adds a code; the words `keys.md` gives for an ignored
+custody claim are report words, not reason codes. Kind is the failure kind of
 `engines.md`, "Failure", which fixes what the tool is told; the code and detail go to
 the front's standard error (`agent.md`).
 

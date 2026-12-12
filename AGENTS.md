@@ -8,11 +8,15 @@ who asked, whether they may, and what happened.
 
 Read these, in this order, before any design or code:
 
-| File                              | Standing                                              |
-| --------------------------------- | ----------------------------------------------------- |
-| `2026-12-12-pqp-philosophy.md`    | locked by the owner; governs everything else          |
-| `2026-12-12-pqp-requirements.md`  | initial requirements draft; predates the philosophy   |
-| `2026-12-12-pqp-design.md`        | on hold; predates the philosophy; to be rewritten     |
+| File                           | Standing                                                  |
+| ------------------------------ | --------------------------------------------------------- |
+| `docs/spec/philosophy.md`      | locked by the owner; governs everything else              |
+| `docs/spec/architecture.md`    | the design derived from the philosophy; start here        |
+| `docs/spec/README.md`          | index of every spec file, with each file's status         |
+| `docs/spec/build-plan.md`      | the order to build in, one slice at a time                |
+
+`docs/scratch/` holds the two drafts written before the philosophy (requirements and
+first design). They are superseded; do not design or build from them.
 
 This project's AI coding environment is managed by
 [ACE](https://github.com/ace-rs/ace). Skills come from the PRODIGY9 Coding School

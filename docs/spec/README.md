@@ -59,9 +59,26 @@ Keep one row per spec file. Update this table in the same change when adding, re
 retiring a file. Read it before adding a spec; amend the existing file when its subject
 already has a row.
 
-| File        | Covers                             | Status      |
-|-------------|------------------------------------|-------------|
-| `philosophy.md` | what pqp is and is not; locked by the owner; governs every other file | accepted |
+Read `philosophy.md`, then `architecture.md`; the rest in any order. A `draft` file is a
+design the owner has not yet accepted: build from it, and raise what is wrong in it.
+
+| File                    | Covers                                                                 | Status   |
+|-------------------------|------------------------------------------------------------------------|----------|
+| `philosophy.md`         | What pqp is and is not; locked by the owner; governs every other file  | accepted |
+| `architecture.md`       | The parts, how they fit, the vocabulary, the fixed conventions         | draft    |
+| `shipped-algorithms.md` | The algorithms pqp contains, their encodings, node keys, sealing       | draft    |
+| `fleet.md`              | The fleet log: statements, who must sign, the state they produce       | draft    |
+| `policy.md`             | Rules, custody permissions, how a request is judged                    | draft    |
+| `keys.md`               | Key names, versions, custody, the management verbs, migration          | draft    |
+| `requests.md`           | The request, its signatures, approval, the answer, the record          | draft    |
+| `link.md`               | Connections between nodes, their protection, gossip, routing, streams  | draft    |
+| `engines.md`            | What an engine is to pqp; dialects; what every adapter must do         | draft    |
+| `gpg.md`                | The GnuPG adapter and the `pqp` program                                | draft    |
+| `openssh.md`            | The OpenSSH adapter and the `pqssh` program                            | draft    |
+| `agent.md`              | `pqp-agent`: configuration, files, control socket, commands, approval  | draft    |
+| `crate.md`              | Code layout, modules, units of work, dependencies                      | draft    |
+| `testing.md`            | Test layers and the compatibility contract with the real tools         | draft    |
+| `build-plan.md`         | The order to build in, one slice at a time, with acceptance checks     | draft    |
 
 ## Format
 

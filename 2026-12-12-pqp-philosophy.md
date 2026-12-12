@@ -181,10 +181,10 @@ secret that opens the file.
 
 ### What the scenario suggests
 
-- **Work goes to where an engine is; the key step goes to where the key is.** Moving the
-  work is not pqp's job (Dagu did it). pqp moves only the step that needs the private
-  key. This points tensions 1 and 2 toward: engines sit beside the data, pqp neither
-  ships bulk data nor delivers engines.
+- **Work goes to where an engine is; the key step goes to where the key is.** In this
+  scenario Dagu moved the work and pqp moved only the step that needs the private key.
+  That is the cheap path when an engine sits beside the data. It is not the only path:
+  the mesh also carries streams (see "Streams" below).
 - **Existing tools already cut at the right place.** `gpg` hands the private-key step to
   its agent, `age` to a plugin, OpenSSH's tools to `ssh-agent`. pqp sits at that cut, so
   it carries the step without understanding the format. This points tension 6 toward the
@@ -193,6 +193,25 @@ secret that opens the file.
   does. This eases tension 5.
 - **Identity has to travel with the work** (new, tension 7).
 - **A new algorithm is needed in two engines** (new, tension 8).
+
+### Streams
+
+chakrit, 2026-12-12, verbatim: "the mesh must support those on-the-fly streaming
+decryption as well if possible. can't name a use case explicitly right now but tpretty
+we'll have a few."
+
+So the mesh carries two shapes of operation, not one:
+
+| Shape    | What crosses the mesh                              | When it fits                                  |
+|----------|----------------------------------------------------|-----------------------------------------------|
+| Key step | A wrapped key or digest out, a key or signature back | An engine sits beside the data              |
+| Stream   | Ciphertext flows to a node with an engine, plaintext flows back as it is produced (or the reverse, to encrypt) | The asking machine has no engine, or must not hold the file key |
+
+A stream is what lets a machine with only pqp installed handle input of any size
+(tenet 2). Its costs: the plaintext itself travels, so the link's secrecy carries the
+whole weight; the engine node sees the plaintext; speed is the link's speed. Links
+therefore have to carry long-lived flows with back-pressure beside small requests.
+Seeking within a stream is not assumed.
 
 ### What the scenario does not exercise
 
@@ -208,10 +227,10 @@ These are the design space still to explore. None is decided.
    then verifying a signature is a network call and the answer is believed on the engine
    node's word. Delivering an engine to a machine avoids that, but turns pqp into a
    software distributor. Both could exist, chosen by policy.
-2. **Large inputs.** Relaying a whole command sends its input to the engine node. A
-   commit is small; a large file is not. Splitting the work so only a digest travels
-   needs pqp to understand the format, which is the cryptography it is not supposed to
-   write.
+2. **Large inputs.** Settled in direction by the owner: the mesh supports streaming.
+   Still open: who chooses between a key step and a stream for a given request (the
+   asker, policy, or the mesh by where engines are), and whether an engine releases
+   plaintext before it has checked the whole input is genuine.
 3. **What `pqssh` relays.** SSH is a live connection whose encryption is done by the
    `ssh` and `sshd` on both ends, on every server. Three shapes: relay only the key
    operation (as `ssh-agent` does), which leaves the connection's algorithms in the

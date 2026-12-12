@@ -50,6 +50,23 @@ A key server is a plug in both of its senses, a service that holds private keys 
 signs on request, and a server that publishes public keys. The owner, 2026-12-12: "key
 server is both. pluggability remember? that distinction don't really matter".
 
+## Three layers
+
+chakrit, 2026-12-12, verbatim: "we must also separate the applications of this (who
+chooses between the shapes) from the building blocks (pqp itself) the same way git-crypt
+make use of gpg, for example"
+
+| Layer           | What it is                                                         | Examples                                         |
+|-----------------|--------------------------------------------------------------------|--------------------------------------------------|
+| Applications    | Programs that use pqp to get something done; they decide what to do and how | git-crypt, git, a backup tool, a job that encrypts an image |
+| Building blocks | pqp itself: operations addressed to keys, who is asking, enforcement, approval, the record, bans | `pqp`, `pqssh`                          |
+| Plugs           | What pqp stands on                                                 | engines, links, approval surfaces                |
+
+pqp offers capabilities and does not choose among them. An application chooses: a key
+step or a stream, what to sign, what to re-encrypt and where it is, how narrow a ticket
+to hand to a job. The test for where something belongs: a decision about what to do with
+cryptography is an application's; a capability every application would need is pqp's.
+
 ## Tenets
 
 1. **pqp is the infrastructure.** Its value is everything around the operation, not the
@@ -100,7 +117,7 @@ chakrit, 2026-12-12, verbatim:
 |---------|---------------------------------------------|-----------------------------------------------------------------|
 | Ban     | Declares an algorithm unsafe, once          | Every node refuses to sign, unwrap, or accept anything under it. Needs nothing installed, so it works the same hour |
 | Plug    | Installs an engine for a replacement on the nodes that need one (operations work, not pqp) | Notices where the replacement is now available |
-| Migrate | Asks the fleet to move, once                | Each node makes new versions of its keys under the same names, publishes them, re-encrypts what it can, and reports what remains |
+| Migrate | Asks the fleet to move, once                | Each node makes new versions of its keys under the same names, publishes them, and tells the applications using those keys, which re-encrypt their own data; pqp reports which keys and applications remain |
 
 A ban is safe to obey even when forged: the worst a false ban does is stop work. Lifting
 a ban or admitting a new algorithm is the dangerous direction, and is where the anchor
@@ -227,10 +244,9 @@ These are the design space still to explore. None is decided.
    then verifying a signature is a network call and the answer is believed on the engine
    node's word. Delivering an engine to a machine avoids that, but turns pqp into a
    software distributor. Both could exist, chosen by policy.
-2. **Large inputs.** Settled in direction by the owner: the mesh supports streaming.
-   Still open: who chooses between a key step and a stream for a given request (the
-   asker, policy, or the mesh by where engines are), and whether an engine releases
-   plaintext before it has checked the whole input is genuine.
+2. **Large inputs.** Settled by the owner: the mesh supports streaming, and the
+   application chooses between a key step and a stream. Still open: whether an engine
+   releases plaintext before it has checked the whole input is genuine.
 3. **What `pqssh` relays.** SSH is a live connection whose encryption is done by the
    `ssh` and `sshd` on both ends, on every server. Three shapes: relay only the key
    operation (as `ssh-agent` does), which leaves the connection's algorithms in the
@@ -257,7 +273,12 @@ These are the design space still to explore. None is decided.
 9. **What the owner approves.** The node with the key receives a digest and a
    description written by the job. It cannot check that the digest is of the thing
    described; it trusts the machine that did the hashing.
-10. **What "re-encrypt" can find.** pqp knows keys, not the files encrypted to them. For
-    a migrate to re-encrypt stored things (a git-crypt repository, sops files, backups),
-    something has to tell pqp where they are and how to redo them. That looks like one
-    more kind of plug.
+10. **How applications hear about a switch.** pqp knows keys, not the files encrypted to
+    them; re-encrypting a git-crypt repository, sops files, or backups is the
+    application's work (inferred from the layer split above). Open: how an application
+    learns that a key it uses was banned or has a new version, and how pqp can report
+    that an application has finished.
+11. **Where the line falls for pqp's own tools.** `pqp` and `pqssh` are building blocks
+    in the way `gpg` and `ssh` are. Whether the ticket for a scheduled job, or the
+    choice of approval surface, is a building block or an application built on one is
+    not settled.

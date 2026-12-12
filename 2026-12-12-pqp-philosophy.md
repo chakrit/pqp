@@ -1,9 +1,15 @@
 # pqp: philosophy
 
-Third version, 2026-12-12. It states positions. Each is either the owner's own words
-(quoted under "The owner's words") or a decision this document derives from them, listed
-under "Decisions derived here" so the owner can strike any. The design draft
-`2026-12-12-pqp-design.md` (same folder) is on hold and will be rewritten from this.
+**Locked by the owner on 2026-12-12:** "Ok i like this. lock this in and /ace-save punt
+the full spec/architecture design for next session. lock down the philosophies and
+thinking first". This document governs all design work on pqp. Change it only on the
+owner's word.
+
+Each position is either the owner's own words (quoted under "The owner's words") or a
+decision derived from them and accepted with the lock (listed under "Decisions derived
+here"). The design draft `2026-12-12-pqp-design.md` (same folder) predates this
+philosophy, is on hold, and is to be rewritten from it; the full specification and
+architecture are the next piece of work.
 
 ## Thesis
 
@@ -123,6 +129,13 @@ working with no software change. Bringing the count back up to three is a normal
 upgrade, done without urgency. That is how pqp survives a break without a whole-system
 update.
 
+The fleet key is needed only to change the fleet's rules. Everyday operations (signing,
+decrypting, authenticating, streaming) involve the key being used, the asker's key, and
+the owner's approval where policy asks for it; the fleet key's versions can stay
+offline. Losing one version is recoverable: the other two ban its algorithm and carry
+on. Losing two leaves the mesh working exactly as configured, with no way to enroll a
+node, change policy, or ban anything.
+
 ## `pqp` and `pqssh`
 
 Both are building blocks in the way `gpg` and `ssh` are, and both offer the two shapes.
@@ -153,7 +166,8 @@ Both are building blocks in the way `gpg` and `ssh` are, and both offer the two 
 
 ## Decisions derived here
 
-The owner's words did not state these; this document decided them. Strike any.
+The owner's words did not state these; this document decided them, and the owner
+accepted them with the lock above.
 
 1. No "ticket" concept. A job that works for an AI agent either has its request signed by
    that AI agent's key, or is its own asker with its own key and its own rules in policy.
@@ -266,3 +280,7 @@ chakrit, 2026-12-12, verbatim, in order:
   yubikey etc.)"
 - "a ticket does not need to be a concept on pqp isn't it? that feels like an
   application-layer thing to me."
+- On whether losing fleet keys stops everyday use: ""say anything" but not to use the
+  mesh?" (answered: correct, only changing the fleet's rules needs them).
+- "Ok i like this. lock this in and /ace-save punt the full spec/architecture design for
+  next session. lock down the philosophies and thinking first"

@@ -1,9 +1,18 @@
 # pqp
 
-pqp (pronounced "pork-pie", short for post-quantum privacy) is a Rust CLI and daemon
-that routes key operations (sign, decrypt or unwrap, SSH authenticate) to whichever
-machine currently has custody of the key, with AI agents as named principals under
-policy. The initial requirements draft is `2026-12-12-pqp-requirements.md`.
+pqp (pronounced "pork-pie", short for post-quantum privacy) is a Rust multi-binary crate
+(`pqp`, `pqssh`, `pqp-agent`): a mesh that connects whoever needs a cryptographic
+operation to whatever can perform it, across many machines. Existing implementations
+(gpg, OpenSSH's tools, age, key servers, hardware keys) do the cryptography; pqp knows
+who asked, whether they may, and what happened.
+
+Read these, in this order, before any design or code:
+
+| File                              | Standing                                              |
+| --------------------------------- | ----------------------------------------------------- |
+| `2026-12-12-pqp-philosophy.md`    | locked by the owner; governs everything else          |
+| `2026-12-12-pqp-requirements.md`  | initial requirements draft; predates the philosophy   |
+| `2026-12-12-pqp-design.md`        | on hold; predates the philosophy; to be rewritten     |
 
 This project's AI coding environment is managed by
 [ACE](https://github.com/ace-rs/ace). Skills come from the PRODIGY9 Coding School
@@ -31,5 +40,10 @@ and follow it before anything else.
 ## Practices
 
 - The project name is pqp. Do not invent other names for the tool.
+- In this project's documents and code, "agent" alone means the `pqp-agent` program. An
+  AI is always called an "AI agent".
+- Change the philosophy file only on the owner's word. Where a design choice is not
+  stated there, derive it from the philosophy, record it as a decision the owner can
+  strike, and carry on; do not hand it back as an open question.
 - Trunk-based on `main`; a push deploys nothing.
 - Rust builds do not run on ga42; see the standing grant's "Heavy jobs and browsers".

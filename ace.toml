@@ -1,0 +1,2 @@
+school = "prod9/school"
+exclude_skills = ["p9-fx", "p9-tx", "p9-infra", "p9-platform", "p9-brand", "p9-outline", "design", "de-slop", "kien-thai", "kode-thai", "gh-admin", "note-taker", "study"]

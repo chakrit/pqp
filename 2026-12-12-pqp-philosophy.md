@@ -1,149 +1,125 @@
 # pqp: philosophy draft
 
-Draft of 2026-12-12, for the owner to confirm or correct before any design is settled.
-It replaces the "Principles" section of `2026-12-12-pqp-design.md` (same folder); the
-rest of that design draft is on hold until this is settled, because most of it changes.
+Second version, 2026-12-12. An exploration of the design space with the owner, not a
+settled position; the owner's words: "we're exploring the design space rather than trying
+to pin down everything from the get go. My assumptions could also be wrong or challenged
+by a better way." The design draft `2026-12-12-pqp-design.md` (same folder) is on hold
+until this settles.
 
-## What the owner said that changed the direction
+The first version of this file (commit `e6777db`) is withdrawn. It had pqp rely on the
+`gpg` and `ssh` installed on every machine, which makes every machine's installed
+software the thing to replace when an algorithm falls.
 
-chakrit, 2026-12-12, verbatim, replying to the first design draft:
+## The test
 
-- On which tool versions pqp must be compatible with: "match against the latest and
-  greatest gpg and ssh, don't base off my machine's"
-- On how approval prompts reach the owner: "this is just one operation in the mesh. it
-  must be pluggable and switchable as much as make sense. think how cryptography work in
-  this case as well."
-- On which OpenPGP library to build on: "i wonder if we can build this in such a way that
-  the pluggability is extreme and that we don't even need pgp implementation in here at
-  all just work the mesh magic"
-- On naming the daemon: "match gpg/ssh style should htat be `pqp agent` instead?"
-- Earlier the same day: "the post-quantum part is kinda a nice-to-have the higher level
-  philosophy is to bring new tooling into the new era first and divorce the key
-  algorithms required from the operational software"
+chakrit, 2026-12-12, verbatim:
 
-## Where the first draft went wrong
+> Can pqp the tool itself survive quantum key cracks or the latest frontier model
+> cracking rsa or elliptic curve without requiring a whole-system update. Think about if
+> pqp is deployed network-wide on 100s of servers. How can we design this in such a way
+> that a request to "update all key algorithms" can we done in one simple command. Think
+> extermem pluggability and mesh support. Perhaps pqp DO provide some key algorithms to
+> start with BUT it perhaps would work more by relaying/relaying commands/implementations
+> rather than trying to implement them.
 
-It made pqp a cryptography tool with a mesh attached: pqp replaced the `gpg` binary,
-carried its own OpenPGP implementation and a table of algorithm modules, and treated
-approval as a special subsystem with its own role. It was also shaped around the owner's
-three machines. The owner's replies point the other way on each count.
+> i'm more thinking that we might not be able to avoid depending on gpg or ssh binaries.
+> think about it like this there are two parts to this: the infrastructure, and the
+> actual crpytographic operation. the first is pqp's main selling point, the second is a
+> pluggable thing that we could just depend on existing gpg or perhaps age or sops or
+> some key server implementation,
 
-## Thesis
+Earlier the same day, still in force: "the post-quantum part is kinda a nice-to-have the
+higher level philosophy is to bring new tooling into the new era first and divorce the
+key algorithms required from the operational software"; "match against the latest and
+greatest gpg and ssh, don't base off my machine's"; approval "is just one operation in
+the mesh. it must be pluggable and switchable as much as make sense. think how
+cryptography work in this case as well."
 
-**pqp is a mesh, not a cryptography tool.** GnuPG, OpenSSH, and age already separate the
-program that handles formats from the program that uses the private key: `gpg` asks
-`gpg-agent`, `ssh` asks `ssh-agent`, `age` asks a plugin. pqp implements none of their
-formats and none of their algorithms. It plugs into those existing joins and adds what
-they lack: finding the key wherever it is, knowing who is asking, policy, approval, and a
-record.
+## Two parts
+
+| Part                    | What it is                                                    | Who makes it        |
+|-------------------------|---------------------------------------------------------------|---------------------|
+| Infrastructure          | The mesh: nodes, naming, routing, who is asking, policy, approval, the record, and the fleet's choice of algorithms | pqp; this is the product |
+| Cryptographic operation | Generating a key, signing, verifying, encrypting, decrypting  | an *engine*: a plug that wraps an existing implementation |
+
+An **engine** is a plug that performs cryptographic operations by driving something that
+already exists: the `gpg` binary, OpenSSH's key tools, `age`, a key server. pqp may ship
+a small engine of its own to start with. pqp writes no cryptography beyond that.
+
+("Key server" in the owner's words could mean a service that holds private keys and
+signs on request, or a server that publishes public keys. Both fit as plugs; which was
+meant is not settled.)
 
 ## Tenets
 
-1. **No formats, no algorithms.** pqp contains no OpenPGP, SSH, or age implementation,
-   and no key algorithm for the keys it serves. The real tool at the point of use builds
-   and reads the artifacts; the real custody software or hardware at the holder does the
-   private-key work. pqp carries the request between them as bytes it does not interpret.
-2. **Plug into joins that already exist.** Each binary in the crate fits one existing
-   join of one existing tool (table below). `pqp` is the family that plugs into GnuPG;
-   `pqssh` is the family that plugs into OpenSSH.
-3. **Everything is an operation addressed to a key.** Signing, unwrapping, approving, and
-   supplying a PIN are the same kind of thing: a request naming a key, routed to whichever
-   node currently has something plugged in that can serve that key. Nothing is ever
-   addressed to a machine.
-4. **Every actor is a key, and every permission is a signature.** A node, the owner, and
-   each AI agent is a key. A request is signed by whoever asks. An approval is the owner's
-   key signing that request. "Approve once per session" is the owner's key signing a
-   grant with an expiry, which any holder can check, including one that was offline when
-   it was given. A holder believes signatures, not network position, and the record keeps
-   them.
-5. **Everything is a plug.** Three kinds, each replaceable without touching the others:
-   an *adapter* faces a tool (gpg, ssh, age); a *provider* serves operations for a key (a
-   real `gpg-agent`, a real `ssh-agent`, a hardware token, a terminal prompt, a phone);
-   a *link* carries requests between nodes. A plug is a separate program that speaks the
-   mesh protocol to the agent on its own machine, so a local plug and a remote node look
-   the same to everything else.
-6. **Approval is not special.** The owner is a key. A terminal prompt, a desktop
-   notification, a phone, or a touch on a hardware token are providers for that key.
-   Switching from one to another changes which provider is plugged in, and nothing in
-   policy, holders, or tools. PIN entry is the same: a request served by a provider at
-   the owner's side, with the PIN encrypted to the holder that asked.
-7. **Algorithms are tags.** A new algorithm, post-quantum included, arrives when the tool
-   at each end supports it. pqp does not change. pqp's own signatures and encryption go
-   through the same tagged interface, so the mesh moves to a new algorithm the same way
-   the keys do.
-8. **The node that serves the key enforces.** Policy is checked where the provider is,
-   deny by default. This and the request shape are fixed; they are what plugs are
-   compatible with.
-9. **Bulk data stays where the request starts.** Only key-sized values cross the mesh.
-10. **Compatible with the latest upstream GnuPG and OpenSSH, proven against the real
-    programs.** pqp is a general tool; the owner's machines are one deployment of it.
+1. **pqp is the infrastructure.** Its value is everything around the operation, not the
+   operation.
+2. **Engines are on some nodes, not on every node.** The mesh relays an operation to a
+   node that has a suitable engine, and custody of the key where the operation needs the
+   private half. A machine with only pqp installed can still sign, verify, encrypt, and
+   decrypt.
+3. **Algorithms are not installed fleet-wide; the mesh supplies them.** No machine's
+   ability to take part depends on which algorithms its own software knows.
+4. **The fleet's algorithm choice is one piece of mesh state.** A single signed statement
+   says which algorithms are in force for which purpose. One command changes it. The
+   mesh carries out what follows: new versions of each key at the nodes that hold them,
+   publishing the new public halves, re-wrapping what was wrapped, retiring the old.
+5. **A fallen algorithm is repaired at the engines.** Replace or add an engine on the few
+   nodes that have one, then issue the one command. The hundreds of other machines do not
+   change.
+6. **Names outlive algorithms, engines, and machines.** Tools and people refer to a key
+   by a logical name. Which algorithm, which engine, and which machine serve it today
+   are the mesh's business.
+7. **Everything is a plug**, replaceable without touching the rest: the *front* a tool
+   calls at the point of use, the *engine* that does the operation, the *link* between
+   nodes, the *surface* where the owner approves.
+8. **pqp protects itself with the same engines.** Its own identities and links are keys
+   like any other, so the one command moves pqp too. What that cannot cover is under
+   "Open tensions", item 4.
+9. **The node that performs the operation enforces policy**, deny by default.
+10. **Compatible with the latest upstream GnuPG and OpenSSH.** The fronts accept what
+    those tools accept at the point of use, and the engines drive the real ones.
 
-## The joins
+Proposed and not yet confirmed by the owner: every actor (node, owner, AI agent) is a
+key; a permission is a signature; an approval is the owner's key signing the request,
+and the terminal, phone, or hardware touch where that happens is a plug.
 
-| Existing join                        | pqp plugs in as                                   | Side      |
-|--------------------------------------|---------------------------------------------------|-----------|
-| `gpg` asks `gpg-agent`               | the agent that `gpg` talks to                     | consumer  |
-| `gpg-agent` asks `pinentry`          | the pinentry, so a PIN prompt becomes a mesh request | holder |
-| a real `gpg-agent` with its card     | a provider that hands it the operation            | holder    |
-| `ssh` asks `ssh-agent`               | the agent that `ssh` talks to                     | consumer  |
-| a real `ssh-agent` or token          | a provider that hands it the operation            | holder    |
-| `age` asks a plugin                  | the plugin                                        | consumer  |
+## What one command has to reach
 
-A commit signed on one machine with a hardware key on another: `git` runs the real `gpg`;
-`gpg` asks what it believes is its agent, which is pqp; pqp routes the request to the
-holder; the holder checks policy, obtains the owner's signature if policy asks for one,
-and hands the operation to its real `gpg-agent`; that agent asks for the PIN through
-pqp's pinentry, which reaches the owner wherever a provider for the owner's key is
-plugged in; the signature travels back and the real `gpg` writes the OpenPGP packet.
+An algorithm lives in five places. The command reaches the first three inside the fleet.
 
-## How each reply lands
+| Where the algorithm lives                          | Reached by the one command                  |
+|----------------------------------------------------|---------------------------------------------|
+| Key material                                       | yes: new key versions under the same names  |
+| The code that performs operations                  | yes, because it is only in engines          |
+| pqp's own identities and links                     | yes, down to the anchor (tension 4)         |
+| Artifacts already made (old signatures, old ciphertext) | partly: re-sign and re-wrap what pqp can find; ciphertext an attacker already copied stays exposed |
+| The other side outside the fleet (GitHub, a server pqp is not on) | no: they must accept the new algorithm themselves |
 
-| Reply                               | Consequence                                                   |
-|-------------------------------------|---------------------------------------------------------------|
-| Latest upstream gpg and ssh         | Tenet 10. Tests build and run the newest released GnuPG and OpenSSH, and follow new releases |
-| Approval is one operation, pluggable | Tenets 3, 4, 6. No approver role; the owner is a key with providers |
-| No PGP implementation               | Tenets 1, 2. The OpenPGP library question disappears          |
-| `pqp agent`                         | The long-running program is an agent in the GnuPG and OpenSSH sense, not a "daemon". GnuPG and OpenSSH name theirs as separate programs (`gpg-agent`, `ssh-agent`), so the exact match is `pqp-agent`; `pqp agent` is the subcommand form. The word also means "AI agent" in this project, which needs care in the documents |
-| Post-quantum is a nice-to-have      | Tenet 7. No milestone needs it                                |
+## Open tensions
 
-## What this costs
+These are the design space still to explore. None is decided.
 
-- The real tool must be installed at the point of use, and until native providers exist,
-  the real agent at the holder. pqp alone cannot sign a commit.
-- The join between `gpg` and `gpg-agent` is GnuPG's own protocol, documented but not a
-  standard. Following it across GnuPG releases is the compatibility work.
-- Policy sees what the join exposes: the key, the kind of operation, the description
-  text `gpg` sends, and for SSH the user and (when the client sends it) the server's host
-  key. It does not see the commit being signed.
-- pqp still needs cryptography for itself: signed requests and grants, encrypted links.
-  It starts with one small suite behind the tagged interface.
-- Making every actor a key does not separate AI agents that run as one Unix user: one
-  can read another's key file. That question stays open as before.
-
-## Where pluggability stops
-
-Replaceable: adapters, providers (custody, approval surface, PIN entry), links, the
-algorithm suite for pqp's own signatures, where the record is kept. Fixed: the shape of a
-request, addressing by key, enforcement at the serving node, deny by default. If those
-were replaceable there would be nothing left for a plug to be compatible with.
-
-## Not yet verified
-
-| Claim                                                                    | Standing     |
-|--------------------------------------------------------------------------|--------------|
-| `gpg` accepts whatever answers on its agent socket                       | the owner's current relay forwards that socket to a real `gpg-agent`; a program other than `gpg-agent` answering is untried |
-| The requests `gpg` sends its agent can be carried without understanding the algorithm | from memory of the protocol; needs a trial |
-| `gpg-agent` can be pointed at a different pinentry program               | from memory  |
-| The ssh-agent protocol carries keys and signatures as opaque bytes       | from memory  |
-
-One trial settles the first three: a pqp agent on one machine, a real `gpg-agent` on
-another, and `git commit -S` through them.
-
-## Questions that settle the philosophy
-
-1. May pqp rely on the real `gpg` and `ssh` being installed where a request starts, and
-   never stand in for them? (Tenets 1 and 2 rest on yes.)
-2. Is "every actor is a key, every permission is a signature" what "think how
-   cryptography work in this case" meant? (Tenets 4 and 6 rest on yes.)
-3. Is a plug a separate program speaking the mesh protocol, rather than code compiled
-   into pqp? (Tenet 5 rests on yes.)
+1. **Relay the operation, or deliver the engine.** Relaying keeps machines thin, but
+   then verifying a signature is a network call and the answer is believed on the engine
+   node's word. Delivering an engine to a machine avoids that, but turns pqp into a
+   software distributor. Both could exist, chosen by policy.
+2. **Large inputs.** Relaying a whole command sends its input to the engine node. A
+   commit is small; a large file is not. Splitting the work so only a digest travels
+   needs pqp to understand the format, which is the cryptography it is not supposed to
+   write.
+3. **What `pqssh` relays.** SSH is a live connection whose encryption is done by the
+   `ssh` and `sshd` on both ends, on every server. Three shapes: relay only the key
+   operation (as `ssh-agent` does), which leaves the connection's algorithms in the
+   installed OpenSSH; relay the connection through an engine node; or make `pqssh` remote
+   access over the mesh itself.
+4. **The anchor.** The command that changes algorithms must itself be believed. If what
+   protects it is the algorithm that just fell, an attacker can issue it. Something small
+   and fixed has to survive the break. First idea: require several unrelated algorithms
+   to agree, one of them resting on hash functions alone.
+5. **Engine nodes concentrate risk.** They hold keys and do all the work, so they are the
+   target and the single point of failure. Several of them, and policy on which may serve
+   what.
+6. **How an engine is asked.** Relay the tool's own command line as it was typed (no
+   translation, but tied to that tool), or a small neutral set of operations each engine
+   translates (portable across engines, but someone writes the translation).

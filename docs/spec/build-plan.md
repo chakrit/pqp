@@ -52,11 +52,13 @@ as the budget.
 Specs: `shipped-algorithms.md`. Vendor: `builtin-crypto.md`.
 
 Build: `shipped` (verify under the three signature algorithms, node key creation and
-signing, the combiner, sealing and opening) and `signed`; `write_node_key`;
+signing, sealing and opening through HPKE) and `signed`; `write_node_key`;
 `scripts/make-openssl-fixtures.sh` and its fixtures.
 
-Done when: layer 2 of `testing.md` passes. This slice settles whether signatures from
-the OpenSSL command line verify with the chosen crates; if they do not, stop and raise
+Done when: layer 2 of `testing.md` passes, and the four points under
+`shipped-algorithms.md`, "What the first build slice must prove", hold: OpenSSL's
+signatures verify in pqp, pqp's verify in OpenSSL, the `hpke` crate offers what sealing
+and the handshake need, and `Cargo.lock` has no `aws-lc`. If any fails, stop and raise
 it before anything else is built on it.
 
 ### 2. Fleet log
@@ -113,7 +115,7 @@ Specs: `gpg.md`, `engines.md`, `agent.md` (sessions, the tool socket). Vendor:
 `gnupg.md`.
 
 Build: `engine::gpg` duties 1 to 6; `front`, `front::gpg` for the local shape;
-`call_gpg_agent`, `run_tool`.
+`call_gpg_agent`, `start_tool`, `stop_tool`.
 
 Done when: `testing.md` layer 4 passes for GnuPG, including the algorithm test; layer 5
 passes for the `git` and `git-crypt` command lines in the local shape; and end to end,

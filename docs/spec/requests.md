@@ -289,7 +289,7 @@ the front's standard error (`agent.md`).
 | `holder-not-permitted`  | either         | refusal | Policy does not let the performer hold the key name  |
 | `algorithm-not-admitted`| performer      | refusal | An algorithm involved has no admitted label          |
 | `algorithm-banned`      | performer      | refusal | An algorithm involved is banned                      |
-| `step-invalid`          | performer      | refusal | The input is not a valid step or parameter set for the request's key and operation |
+| `step-invalid`          | either         | refusal | The input is not a valid step or parameter set for the request's key and operation |
 | `command-not-allowed`   | performer      | refusal | A stream's command line has an argument off the adapter's list |
 | `policy-denied`         | either         | refusal | No policy rule allows it                             |
 | `stream-denied`         | either         | refusal | No policy stream entry allows it                     |

@@ -14,10 +14,12 @@ one adapter each:
 | `gpg`     | GnuPG   | the `gpg` program           | a `gpg-agent` with its key store or a card  |
 | `openssh` | OpenSSH | the `ssh` program           | an `ssh-agent` with its loaded keys         |
 
-Installing a tool, loading keys into it, and plugging in hardware are the operator's
-work. A node's configuration (`agent.md`) names, per kind, where the data side and the
-key side are; either may be absent. `pqp-agent` never installs, upgrades, or configures
-a tool.
+Installing a tool, loading existing keys into it, and plugging in hardware are the
+operator's work. A node's configuration (`agent.md`) names, per kind, where the data
+side and the key side are; either may be absent. `pqp-agent` never installs, upgrades,
+or configures a tool. The one thing it loads into a key side is a key it created there
+itself through a management verb, where the tool forgets keys when it restarts
+(`openssh.md`).
 
 Compatibility is promised against the latest upstream release of each tool, not against
 whatever a machine has (`testing.md`).
@@ -131,6 +133,11 @@ Three kinds are kept apart everywhere, because an application treats them differ
 | Engine's verdict | The tool ran and reported failure                | The tool's own error or exit status, unchanged |
 | Refusal          | pqp would not perform it (policy, ban, expiry)   | The tool's "key holder refused" error; the reason on standard error and in the record |
 | Mesh failure     | No performer, no connection, cut off, timed out  | The tool's "key holder unavailable" error; the reason on standard error |
+
+Each adapter file names the tool errors it uses. Where a tool's protocol has only one
+failure answer, as the ssh-agent protocol does, the tool is told that one answer for a
+refusal and a mesh failure alike, and the kinds are told apart by the reason code on the
+front's standard error (`requests.md`, "Reason codes").
 
 ## Decisions derived here
 

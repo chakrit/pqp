@@ -27,7 +27,7 @@ the right column is the module's contract; code that needs a rule points at it.
 |--------------------|------------------------------------------------------------------------|-------------------------|
 | `name`             | The validated name types: `NodeName`, `KeyName`, `AlgorithmLabel`, `VersionId`, `RequestId`, and the enums `Dialect`, `Operation`, `SignatureForm` | `architecture.md` |
 | `signed`           | The signed-bytes rule: building the bytes for a kind; the `MeshSignature` type; "every allowed version signed" | `architecture.md` |
-| `shipped`          | The algorithms pqp contains: verifying, node-key signing, the combiner, sealing and opening | `shipped-algorithms.md` |
+| `shipped`          | The algorithms pqp contains: verifying, node-key signing, sealing and opening through HPKE | `shipped-algorithms.md` |
 | `fleet`            | Statements, the signature rule, the chain, deriving `FleetState`       | `fleet.md`              |
 | `policy`           | Policy types and the two judging functions                             | `policy.md`             |
 | `key`              | Custody claims, the custody log's events, the key table, choosing a version | `keys.md`          |
@@ -75,9 +75,12 @@ Before adding a mutation, look here for its owner.
 | `remove_local_socket`      | Removes a Unix socket file the process created                |
 | `listen_for_nodes`         | Opens the TCP listener                                        |
 | `dial_node`                | Opens a TCP connection to a node's address                    |
-| `run_tool`                 | Starts a tool's program with given arguments, environment, and streams, and waits for it |
+| `start_tool`               | Starts a tool's program with given arguments, environment, and streams, and returns a handle that waits for it |
+| `stop_tool`                | Stops a tool that `start_tool` started (a cut-off stream, a command past its limit) |
+| `make_stream_directory`    | Creates the directory that holds one stream's files on the serving node |
+| `remove_stream_directory`  | Removes that directory when the stream ends |
 | `call_gpg_agent`           | One Assuan exchange with a real `gpg-agent`                   |
-| `call_ssh_agent`           | One request to a real `ssh-agent`                             |
+| `call_ssh_agent`           | One connection to a real `ssh-agent` carrying the messages of one step or one inventory |
 | `write_scratch_file`       | Writes a short-lived file a tool must read (a signature to verify, an allowed-signers list), removed when its guard drops |
 
 `Node` is the context: the loaded configuration, the file locations, and handles to the
@@ -129,11 +132,12 @@ appear in `Cargo.lock`.
 | `pqp-agent` command line               | `clap` (derive)                                   |
 | TOML and JSON                          | `serde`, `toml`, `serde_json`                     |
 | Error enums                            | `thiserror`                                       |
-| Base64                                 | named in `../vendor/builtin-crypto.md`            |
+| Base64                                 | `base64ct`                                        |
 | RFC 3339 times                         | `time` (formatting and parsing, no macros)        |
 | Random bytes                           | `getrandom`                                       |
-| SHA-256, HKDF, ChaCha20-Poly1305       | the RustCrypto crates named in `shipped-algorithms.md` |
-| The shipped signature and key agreement algorithms | the crates named in `shipped-algorithms.md` |
+| SHA-256                                | `sha2`                                            |
+| Key agreement and sealing (HPKE with X-Wing) | `hpke`                                      |
+| The shipped signature algorithms       | `ed25519-dalek`, `ml-dsa`, `slh-dsa`              |
 | Wiping secrets                         | `zeroize`                                         |
 | Scratch files and test sandboxes       | `tempfile`                                        |
 | Tests of the three programs            | `assert_cmd`, `predicates` (development only)     |

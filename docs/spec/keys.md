@@ -239,8 +239,12 @@ Creates the first version of a name.
   advertisement before it answers.
 - **Answer.** `{"key", "version", "tool-algorithm", "public", "created"}`.
 - **Failure.** The tool cannot create the key: `engine-failed`, with the tool's error.
-  If the node stops between the tool creating the key and the log append, the key
-  exists in the engine and is `not adopted`; the operator adopts it or removes it.
+  The tool creates a key whose algorithm name the fleet state does not map to the
+  requested label (the statement's `generate` value and `names` disagree): nothing is
+  appended, the outcome is `engine-failed` with a detail naming the tool's name and the
+  label, and the key stays in the engine as `not adopted`. If the node stops between
+  the tool creating the key and the log append, the key exists in the engine and is
+  `not adopted`; the operator adopts it or removes it.
 
 ### `rotate`
 

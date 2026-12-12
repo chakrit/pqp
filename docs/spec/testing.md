@@ -38,7 +38,7 @@ latest and greatest gpg and ssh, don't base off my machine's".
 ### 1. Unit
 
 One test per rule sentence that has a branch. The cases the spec files work through as
-examples are tests, with the same numbers: the three statement-signature cases in
+examples are tests, with the same numbers: the worked statement-signature cases in
 `fleet.md`, the request table in `policy.md`, each row of the reason-code table in
 `requests.md` (one test that produces each code).
 
@@ -56,9 +56,12 @@ how they were made and is re-run when the documented commands change. The tests 
 that the good signature verifies, the other does not, and a signature under one
 algorithm is not accepted as another.
 
+The reverse direction, a signature made by a node key and checked by
+`openssl pkeyutl -verify`, starts OpenSSL and is therefore an ignored test, run in the
+contract job.
+
 Sealing: an answer sealed to a node opens with that node's key and with no other; a
-changed byte in the sealed answer or in its associated data fails; a node with one seal
-algorithm banned still opens what was sealed after the ban.
+changed byte in the sealed answer, in its `info`, or in its associated data fails.
 
 ### 3. Mesh in one process
 

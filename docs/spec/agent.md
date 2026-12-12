@@ -66,6 +66,9 @@ not configured; a node learns its name by finding its own public keys among the 
 nodes in the fleet state. An unknown key, a missing required key, or a value of the wrong
 shape stops `run` with the file, the key, and the reason.
 
+`pqp` and `pqssh` read the same file, only for their own engine's table: whether the
+tool's data side is on this machine and where its program is.
+
 ## Starting and stopping `run`
 
 `run` does these in order and stops at the first failure with a message naming it:
@@ -148,7 +151,8 @@ During a session:
 | agent to client  | `{"type":"sign","n":N,"bytes":B}`                          | Sign these bytes as the asker. `B` is the complete signed bytes, prefix included |
 | client to agent  | `{"type":"signed","n":N,"signatures":[…]}`                 | One mesh signature per allowed version |
 | client to agent  | `{"type":"unsigned","n":N,"text":S}`                       | The client could not sign; the request fails with the reason code for that |
-| agent to client  | `{"type":"notice","code":C,"text":S}`                      | A request of this session was refused or failed; fronts print it on standard error |
+| agent to client  | `{"type":"notice","code":C,"text":S}`                      | A request of this session was refused or failed, with its reason code (`requests.md`); fronts print it on standard error |
+| agent to client  | `{"type":"waiting","for":F,"at":NODE}`                     | A request of this session waits for an approval or an engine at that node (`link.md`, "`request`"); fronts print it on standard error |
 | client to agent  | `{"type":"ask","n":N,"operation":O,"key":K,"dialect":D,"input":B,"description":S}` | Make a request that does not come from a tool socket (the management verbs) |
 | agent to client  | `{"type":"answer","n":N,"outcome":{…},"output":B}`         | Its outcome and opened answer   |
 
@@ -162,13 +166,27 @@ that belongs to no session asks as the node.
 
 ### `stream`
 
-The client's first message is `{"type":"stream","asker":NAME,"dialect":D,"argv":[…]}`
-followed by the conversation `link.md` defines for a stream, carried on this socket
-frame for frame: its messages as `J` frames, its channel data as `D` frames. `sign` and
-`signed` appear here as in a session, for the stream's own request and for private-key
-steps that arise on the serving node. `pqp-agent` picks the serving node, opens the
-stream conversation to it, and copies frames both ways until the final frame or a
-failure.
+A front that has no local data side runs its command line on another node through this
+conversation.
+
+1. The client sends `{"type":"stream","asker":NAME,"dialect":D,"argv":[…]}`, with
+   `asker` null to ask as the node.
+2. `pqp-agent` picks the serving node (`link.md`, "Routing"), builds the stream's request
+   from the command line as the adapter file says, and has it signed: by sending `sign`
+   and reading `signed` on this connection for a named asker, or with the node key.
+3. `pqp-agent` opens the `stream` conversation to the serving node and sends the
+   envelope. If the connection fails before that, it takes the next candidate and
+   repeats step 2.
+4. From then on every message and data frame of `link.md`'s `stream` conversation passes
+   between this socket and the connection unchanged, in both directions: `accepted`,
+   data, `close`, `sign`, `signed`, `unsigned`, `waiting`, and the final
+   `reply`. `pqp-agent` checks a `sign` that comes from the serving node as `link.md`
+   says before passing it on, and checks the final `reply`'s signature before passing it
+   on.
+5. The conversation ends with the `reply`. When there can be none (no serving node
+   qualifies, none can be reached, the asker did not sign, the connection is lost, the
+   reply does not check), `pqp-agent` sends a `notice` with the reason code and closes.
+   The front treats a close without `reply` as a failure, never as a result.
 
 ### `surface`
 
@@ -188,7 +206,7 @@ A caller names its asker through the environment of the front or command it runs
 | Variable        | Meaning                                                                        |
 |-----------------|--------------------------------------------------------------------------------|
 | `PQP_ASKER`     | The pinned key name to ask as. Unset: ask as the node                          |
-| `PQP_ASKER_KEY` | Where the asker's private key is, in the words of the tool that holds it: a private key file, or a public key file whose private half is in the `ssh-agent` named by `SSH_AUTH_SOCK`, for `sshsig`; a fingerprint for `openpgp`. One reference per version, separated by `:` |
+| `PQP_ASKER_KEY` | Where the asker's private key is, in the words of the tool that holds it: a private key file, or a public key file whose private half is in the `ssh-agent` named by `SSH_AUTH_SOCK`, for `sshsig`; for `openpgp`, the GnuPG home that holds the key, a slash, and the key's fingerprint (`gpg.md`). One reference per version, separated by `:` |
 
 The front or command opens a session, receives `sign` messages, and makes each mesh
 signature with the adapter's signing duty (`engines.md` duty 9), run in its own process
@@ -228,7 +246,7 @@ control socket does not answer (for commands that need `run`).
 
 | Command                    | Shows                                                                     |
 |----------------------------|---------------------------------------------------------------------------|
-| `pqp-agent status`         | This node: name, enrolled or not, fleet log position, peers, engines, surface, and each warning |
+| `pqp-agent status`         | This node: name, enrolled or not, fleet log position, peers, engines, surface, the shipped-algorithm lines of `shipped-algorithms.md` ("What `pqp-agent status` reports"), and each warning |
 | `pqp-agent nodes`          | Every node heard from: name, addresses, fleet log position, age of its advertisement |
 | `pqp-agent engines`        | Every node's engines: sides present, tool versions, algorithms supported, with labels. This is the philosophy's report of where plugging is needed |
 | `pqp-agent keys [NAME]`    | The key report (`keys.md`)                                                |

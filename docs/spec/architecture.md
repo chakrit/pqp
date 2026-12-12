@@ -82,7 +82,7 @@ program on every node; it also carries the commands that manage the mesh.
  │        │ private-key step        │          │                                  │
  │        ▼                         │ request  │                                  │
  │   pqp-agent ─────────────────────┼─────────▶│   pqp-agent                      │
- │   serves the tool's agent socket │◀─────────┼── checks policy, asks approval,  │
+ │   serves the tool's key socket   │◀─────────┼── checks policy, asks approval,  │
  │   routes by key, signs or has    │  sealed  │   replays the step, records      │
  │   the front sign the request     │  answer  │                                  │
  └──────────────────────────────────┘          └──────────────────────────────────┘
@@ -391,6 +391,10 @@ The philosophy did not state these. Strike any.
 - An adapter for age, sops, or a key server. `../vendor/age-and-key-servers.md` records
   that their cuts fit the same model.
 - Approval surfaces other than the terminal.
+- A terminal for a streamed command. A stream carries a command and its pipes; an
+  interactive `ssh` login works only where `ssh` runs on the caller's own machine
+  (`openssh.md`, "Terminals"). The philosophy's "streams the session" is met for
+  commands and file transfer, not for interactive use.
 - A link for nodes that cannot reach each other directly.
 - Reading records across the fleet.
 - A licence for the repository.

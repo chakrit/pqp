@@ -139,7 +139,8 @@ identifier and can be matched to the pin.
 
 ### Example: statement 1
 
-Values in angle brackets stand for complete base64 strings. Tool names are examples.
+Values in angle brackets stand for complete base64 strings. The tool names and
+`generate` values follow `gpg.md` and `openssh.md`, which define their forms.
 
 ```toml
 format = 1
@@ -152,7 +153,7 @@ label = "ed25519"
 
 [algorithm.engine.gpg]
 names = ["ed25519"]
-generate = "ed25519"
+generate = "ed25519/cert,sign"
 
 [algorithm.engine.openssh]
 names = ["ssh-ed25519", "sk-ssh-ed25519@openssh.com"]
@@ -168,12 +169,12 @@ label = "slh-dsa-sha2-128s"
 label = "rsa"
 
 [algorithm.engine.gpg]
-names = ["rsa3072", "rsa4096"]
-generate = "rsa4096"
+names = ["1/3072", "1/4096", "1"]
+generate = "rsa4096/cert,sign"
 
 [algorithm.engine.openssh]
 names = ["ssh-rsa"]
-generate = "rsa"
+generate = "rsa:4096"
 
 [[fleet-key]]
 algorithm = "ed25519"
@@ -221,7 +222,7 @@ label = "nistp256"
 
 [algorithm.engine.gpg]
 names = ["nistp256"]
-generate = "nistp256"
+generate = "nistp256/cert,sign"
 
 [algorithm.engine.openssh]
 names = ["ecdsa-sha2-nistp256"]
@@ -441,7 +442,9 @@ A node learns another position in three places, and does this with it:
 - **On a connection**, before either end is identified (`link.md`). The end that is
   behind fetches the missing statements in serial order and checks each. If a fetch
   fails, a statement is refused, or the positions have diverged, the connection ends
-  there. Nothing else happens on a connection until both ends are at the same position.
+  there. Nothing else happens on a connection until both ends are at the same
+  position, or the end that is behind has stopped at a statement it cannot read
+  (`link.md`, "Fleet exchange").
 - **In a request's `fleet` field** (`requests.md`). A performer whose serial is lower
   than the request's refuses it: it cannot judge a request under rules it has not seen.
   After the connection's own catch-up this happens only when that catch-up was skipped

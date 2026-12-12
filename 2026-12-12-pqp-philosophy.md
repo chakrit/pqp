@@ -117,7 +117,7 @@ chakrit, 2026-12-12, verbatim:
 |---------|---------------------------------------------|-----------------------------------------------------------------|
 | Ban     | Declares an algorithm unsafe, once          | Every node refuses to sign, unwrap, or accept anything under it. Needs nothing installed, so it works the same hour |
 | Plug    | Installs an engine for a replacement on the nodes that need one (operations work, not pqp) | Notices where the replacement is now available |
-| Migrate | Asks the fleet to move, once                | Each node makes new versions of its keys under the same names, publishes them, and tells the applications using those keys, which re-encrypt their own data; pqp reports which keys and applications remain |
+| Migrate | Asks the fleet to move, once                | Relays "rotate" to whatever holds each key (a key server, a gpg setup, a plugged-in hardware key), which makes a new version under the same name; pqp reports which keys remain. Re-encrypting existing data is the operator's work |
 
 A ban is safe to obey even when forged: the worst a false ban does is stop work. Lifting
 a ban or admitting a new algorithm is the dangerous direction, and is where the anchor
@@ -273,11 +273,16 @@ These are the design space still to explore. None is decided.
 9. **What the owner approves.** The node with the key receives a digest and a
    description written by the job. It cannot check that the digest is of the thing
    described; it trusts the machine that did the hashing.
-10. **How applications hear about a switch.** pqp knows keys, not the files encrypted to
-    them; re-encrypting a git-crypt repository, sops files, or backups is the
-    application's work (inferred from the layer split above). Open: how an application
-    learns that a key it uses was banned or has a new version, and how pqp can report
-    that an application has finished.
+10. **Key management as a relayed operation.** The owner, 2026-12-12: "This is
+    operational work, which on my first reaction would be to punt this to an operator.
+    But on second thought, it perhaps would be good if the pqp plugin could somehow does
+    key management as well (i.e. relay "rotate key" command to a key server or a gpg
+    setup somewhere or a remotely plugged yubikey etc.)". So: telling applications that
+    a key was banned or replaced, and re-encrypting their data, is the operator's work,
+    not pqp's. What pqp may add is key management as one more operation addressed to a
+    key: "rotate" (and with it generate and retire) is relayed to whatever holds the
+    key, and that engine carries it out its own way. Tentative. Open: which management
+    operations, and how one on a hardware key gets the owner's presence it needs.
 11. **Where the line falls for pqp's own tools.** `pqp` and `pqssh` are building blocks
     in the way `gpg` and `ssh` are. Whether the ticket for a scheduled job, or the
     choice of approval surface, is a building block or an application built on one is

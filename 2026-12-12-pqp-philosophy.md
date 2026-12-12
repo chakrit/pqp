@@ -60,13 +60,14 @@ server is both. pluggability remember? that distinction don't really matter".
    decrypt.
 3. **Algorithms are not installed fleet-wide; the mesh supplies them.** No machine's
    ability to take part depends on which algorithms its own software knows.
-4. **The fleet's algorithm choice is one piece of mesh state.** A single signed statement
-   says which algorithms are in force for which purpose. One command changes it. The
-   mesh carries out what follows: new versions of each key at the nodes that hold them,
-   publishing the new public halves, re-wrapping what was wrapped, retiring the old.
-5. **A fallen algorithm is repaired at the engines.** Replace or add an engine on the few
-   nodes that have one, then issue the one command. The hundreds of other machines do not
-   change.
+4. **Which algorithms are allowed is one piece of mesh state**, and changing it is two
+   separate fleet-wide acts (see "The switch" below). *Ban*: an algorithm is declared
+   unsafe and every node refuses it from then on. *Migrate*: once a replacement is
+   plugged in, one request has every node move to it.
+5. **pqp is the substrate, not the installer.** Installing an engine that supports a new
+   algorithm is ordinary operations work outside pqp. pqp makes the rest easy: it knows
+   which keys use which algorithm on which node, carries the mandate to all of them,
+   sees where the replacement is available, drives the move, and reports what is left.
 6. **Names outlive algorithms, engines, and machines.** Tools and people refer to a key
    by a logical name. Which algorithm, which engine, and which machine serve it today
    are the mesh's business.
@@ -84,9 +85,30 @@ Proposed and not yet confirmed by the owner: every actor (node, owner, AI agent)
 key; a permission is a signature; an approval is the owner's key signing the request,
 and the terminal, phone, or hardware touch where that happens is a plug.
 
-## What one command has to reach
+## The switch
 
-An algorithm lives in five places. The command reaches the first three inside the fleet.
+chakrit, 2026-12-12, verbatim:
+
+> the switch is more like an external event mandating, for example, that rsa keys are no
+> longer safe. so i could flip that off in the system, which perhaps would ban it from
+> the mesh/network. actually installing a supported plugin is still operational work but
+> pqp still help in this rewgard because one could plug a new algorithm into the mesh and
+> ask all nodes to re-encrypt or some such you know what i mean? it act as a substrate
+> "ether" that make this operationally easy
+
+| Act     | What the owner does                         | What the mesh does                                              |
+|---------|---------------------------------------------|-----------------------------------------------------------------|
+| Ban     | Declares an algorithm unsafe, once          | Every node refuses to sign, unwrap, or accept anything under it. Needs nothing installed, so it works the same hour |
+| Plug    | Installs an engine for a replacement on the nodes that need one (operations work, not pqp) | Notices where the replacement is now available |
+| Migrate | Asks the fleet to move, once                | Each node makes new versions of its keys under the same names, publishes them, re-encrypts what it can, and reports what remains |
+
+A ban is safe to obey even when forged: the worst a false ban does is stop work. Lifting
+a ban or admitting a new algorithm is the dangerous direction, and is where the anchor
+(tension 4) matters.
+
+## What a switch has to reach
+
+An algorithm lives in five places. A switch reaches the first three inside the fleet.
 
 | Where the algorithm lives                          | Reached by the one command                  |
 |----------------------------------------------------|---------------------------------------------|
@@ -135,6 +157,27 @@ agent that asks on `ga42`, the work on `gz44`. Traced through the tenets:
    asked, through which job, and what was approved.
 
 A ticket, a digest, and a signature cross the mesh. The 10 GB never leaves `gz44`.
+
+### The same scenario, decrypting
+
+The owner asked on 2026-12-12 what happens when the request is to decrypt instead. A
+10 GB encrypted file is the bulk encrypted under a random file key, plus a small header
+holding that file key wrapped to the recipient's public key. So the shape is the same:
+
+1. The engine on `gz44` reads the header and takes out the wrapped file key.
+2. It asks its key agent, the pqp node on `gz44`, to unwrap it; the request goes to
+   `lz49` with the ticket.
+3. `lz49` checks, the owner touches the YubiKey, the YubiKey unwraps.
+4. The file key returns to `gz44`, which decrypts the 10 GB where it is.
+
+What differs from signing is what comes back. A signature is public; a file key is the
+secret that opens the file.
+
+- The link between `gz44` and `lz49` must keep the answer secret, not only prove who
+  sent it. A recording of that link, opened years later, opens the file.
+- Approving hands `gz44` and that job the plaintext for good. It cannot be taken back.
+- A ticket that says only "may unwrap with this key" opens everything ever encrypted to
+  the key. A decrypt ticket has to name the one wrapped file key it is for.
 
 ### What the scenario suggests
 
@@ -195,3 +238,7 @@ These are the design space still to explore. None is decided.
 9. **What the owner approves.** The node with the key receives a digest and a
    description written by the job. It cannot check that the digest is of the thing
    described; it trusts the machine that did the hashing.
+10. **What "re-encrypt" can find.** pqp knows keys, not the files encrypted to them. For
+    a migrate to re-encrypt stored things (a git-crypt repository, sops files, backups),
+    something has to tell pqp where they are and how to redo them. That looks like one
+    more kind of plug.

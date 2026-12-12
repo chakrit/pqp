@@ -7,9 +7,9 @@ owner's word.
 
 Each position is either the owner's own words (quoted under "The owner's words") or a
 decision derived from them and accepted with the lock (listed under "Decisions derived
-here"). The design draft `2026-12-12-pqp-design.md` (same folder) predates this
-philosophy, is on hold, and is to be rewritten from it; the full specification and
-architecture are the next piece of work.
+here"). The specification and architecture derived from it are the other files in this
+folder, starting at `architecture.md`. The design draft that predates this philosophy is
+kept at `../scratch/2026-12-12-design-draft.md` and is not current.
 
 ## Thesis
 

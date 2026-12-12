@@ -1,10 +1,12 @@
+<!-- not spec because: written before the philosophy was locked; superseded by docs/spec/, kept for its checked facts and sources -->
+
 # pqp: initial design draft
 
-**On hold.** The owner's replies to this draft changed its basis; see
-`2026-12-12-pqp-philosophy.md` (same folder). Read that first. Most of what follows will
-be rewritten once the philosophy is settled.
+**Superseded.** The owner's replies to this draft changed its basis. The locked
+philosophy is `../spec/philosophy.md` and the design that replaced this draft is
+`../spec/architecture.md` with the files it indexes. Nothing below is current design.
 
-Draft of 2026-12-12. It turns `2026-12-12-pqp-requirements.md` (same folder) and the
+Draft of 2026-12-12. It turns `2026-12-12-requirements-draft.md` (same folder) and the
 owner's direction of the same day into a first design. Nothing here is built. The section
 "Open issues" lists what the owner still has to decide; "Choices made by inference" lists
 what this draft decided on its own and the owner may strike.

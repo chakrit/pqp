@@ -1,8 +1,9 @@
+<!-- not spec because: written before the philosophy was locked; superseded by docs/spec/, kept as the source of its background and constraints -->
+
 # pqp: initial requirements draft
 
-Not spec/decision because the tool does not exist yet, has no repository, and every
-section below is still open to change. Move it into the tool's own repository once one
-exists.
+Superseded by `../spec/`: the locked philosophy is `../spec/philosophy.md`. Kept for the
+background, the constraints researched on 2026-12-12, and the questions it raised.
 
 ## Background
 

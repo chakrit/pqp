@@ -61,7 +61,7 @@ already has a row.
 
 | File        | Covers                             | Status      |
 |-------------|------------------------------------|-------------|
-| `<slug>.md` | one line on what this file governs | implemented |
+| `philosophy.md` | what pqp is and is not; locked by the owner; governs every other file | accepted |
 
 ## Format
 

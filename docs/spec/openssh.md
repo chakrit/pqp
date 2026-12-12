@@ -197,8 +197,9 @@ On a signing request the server:
    followed, when `data` begins with the six bytes `SSHSIG`, by `, sshsig namespace
    <namespace>` (the string that follows those bytes); followed, when a session binding
    was kept, by `, for host key SHA256:<fingerprint>` of the host key in the last one,
-   written as OpenSSH writes fingerprints. Like every description it is the asking
-   side's claim.
+   written as OpenSSH writes fingerprints. It is used when the session gave no
+   description of its own (`agent.md`, "`session`"). Like every description it is the
+   asking side's claim.
 5. Waits for the outcome (`requests.md`, "What the asking node does with a reply") and
    replies:
 
@@ -431,8 +432,9 @@ A node with no `[openssh]` table cannot do this and refuses with `no-engine-for-
 
 ## `pqssh`
 
-`pqssh` takes the command line of `ssh` and has no options of its own. It reads three
-environment variables: `PQP_ASKER` and `PQP_ASKER_KEY` (`agent.md`), and `PQP_SHAPE`.
+`pqssh` takes the command line of `ssh` and has no options of its own. It reads four
+environment variables: `PQP_ASKER`, `PQP_ASKER_KEY`, and `PQP_DESCRIPTION` (`agent.md`),
+and `PQP_SHAPE`.
 
 1. Connect to the control socket. No answer: print `pqssh: pqp-agent does not answer at
    <path>` and exit 255. `pqssh` never runs `ssh` without `pqp-agent`.

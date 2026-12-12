@@ -301,7 +301,7 @@ These hold in every spec file.
 - **Mesh signature.** A JSON object with `key` (name), `version`, `form`, and `value`.
   Forms: `pqp` (a raw signature under a shipped algorithm, for node keys), `sshsig`
   (made and checked by OpenSSH's tools), `openpgp` (made and checked by GnuPG's tools).
-  `engines.md` owns the forms.
+  `shipped-algorithms.md`, `openssh.md`, and `gpg.md` each define their own form.
 - **Encodings.** Messages between programs are JSON. Binary values inside JSON are
   base64 with padding. Files a person writes or signs are TOML. Times are RFC 3339 in
   UTC with second precision. Digests are written `sha256:` followed by lowercase hex.

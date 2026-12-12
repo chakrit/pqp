@@ -129,7 +129,7 @@ After the handshake, each direction is a sequence of frames:
 | 4    | `L`, the length of the ciphertext that follows                            |
 | `L`  | The HPKE context's seal (RFC 9180 `ContextS.Seal`) of the frame body, with the four length bytes as associated data |
 
-The body is the control socket's frame body (`agent.md`, "Framing"):
+The body is the control socket's frame body (`agent.md`, "The control socket"):
 
 | First byte | Rest                                                    | At most            |
 |------------|---------------------------------------------------------|--------------------|
@@ -296,7 +296,7 @@ holds a statement it cannot read, or whose log has diverged from a peer's, redia
 for each new position the peer reaches and not in a loop. The same rule covers the
 advertisement hint under "The advertisement table".
 
-A gossip connection that ends is dialed again by its initiator ("Peers").
+A gossip connection that ends is dialed again by its initiator ("Gossip").
 
 ### `request`
 

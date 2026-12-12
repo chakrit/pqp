@@ -319,10 +319,10 @@ like any front, so policy and approval apply to every `rotate` it sends.
    labels, and their holders:
    - **Not moved.** Names from step 2 that still have no live version under an allowed
      label, with the reason from step 3. The usual reasons: the holder was not reachable
-     or the key was `absent` (`no-performer`); the tool where the key lives cannot make
-     a key under the target (`engine-failed`), which is where the operator must plug or
-     replace hardware; policy or the owner refused (`policy-denied`,
-     `approval-denied`).
+     or the key was `absent` (`unreachable`, `no-performer`); the tool where the key
+     lives cannot make a key under the target (`engine-failed`), which is where the
+     operator must plug or replace hardware; policy or the owner refused
+     (`policy-denied`, `approval-denied`).
    - **Held elsewhere too.** Names that were rotated while another node also holds the
      old version; that node has no copy of the new one.
    - **Not rotated by migrate.** Pinned keys, node keys, and fleet key versions that

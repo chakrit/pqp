@@ -45,7 +45,7 @@ the right column is the module's contract; code that needs a rule points at it.
 | `front`            | What `pqp` and `pqssh` share: opening a session, choosing the shape, running the tool, the stream client, signing for the asker | `gpg.md`, `openssh.md` |
 | `front::gpg`       | `pqp`                                                                  | `gpg.md`                |
 | `front::ssh`       | `pqssh`                                                                | `openssh.md`            |
-| `daemon`           | `pqp-agent run`: start order, the threads, shared state, shutdown      | `agent.md`              |
+| `daemon`           | `pqp-agent run`: start order, the threads, shared state                | `agent.md`              |
 | `command`          | One function per `pqp-agent` command other than `run`                  | `agent.md`              |
 | `config`           | `agent.toml` and the file locations                                    | `agent.md`              |
 | `actions`          | Every unit of work that changes something outside the process          | below                   |
@@ -60,9 +60,9 @@ share gets a module named for what it does.
 ## Units of work
 
 Every change outside the process is made by one unit in `src/actions/`, a struct whose
-fields are its parameters and whose only method is `run(&self, node: &Node)`. A file is
-named for its unit, verb first. Everything else in the library is pure or only reads.
-Before adding a mutation, look here for its owner.
+fields are its parameters and whose only method is `run(&self, context: &Context)`. A
+file is named for its unit, verb first. Everything else in the library is pure or only
+reads. Before adding a mutation, look here for its owner.
 
 | Unit                       | The one thing it does                                         |
 |----------------------------|---------------------------------------------------------------|
@@ -88,8 +88,9 @@ Before adding a mutation, look here for its owner.
 | `call_ssh_agent`           | One connection to a real `ssh-agent` carrying the messages of one step or one inventory |
 | `write_scratch_file`       | Writes a short-lived file a tool must read (a signature to verify, an allowed-signers list), removed when its guard drops |
 
-`Node` is the context: the loaded configuration, the file locations, and handles to the
-shared state. A unit takes nothing else.
+`Context` is the loaded configuration and the file locations, built once by each of the
+three programs at start. A unit takes nothing else. `pqp-agent`'s shared state is not in
+it; it belongs to `daemon`, which passes a unit the values it needs as fields.
 
 ## Shared state in `pqp-agent`
 

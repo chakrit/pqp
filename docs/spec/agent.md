@@ -135,6 +135,7 @@ The client sends `{"type":"status"}` and gets one `status` message with these fi
 | `anchor`      | digest          | The trust anchor                                            |
 | `fleet-keys`  | array           | Per fleet key version: `version`, `algorithm`, `allowed` (boolean) |
 | `forks`       | array           | Serials at which a fork was seen (`fleet.md`, "Forks")      |
+| `diverged`    | array           | Peers whose log was found diverged (`link.md`, "Fleet exchange"): `address`, `serial`, `digest` |
 | `held`        | integer or null | The serial of a held statement this pqp cannot read         |
 | `peers`       | array           | Per configured peer: `address`, `node` (string or null), `connected` (boolean) |
 | `engines`     | array           | This node's `engines` objects, as in its advertisement (`link.md`) |
@@ -162,14 +163,21 @@ A conversation that `pqp-agent` will not hold, here and below, is answered with
 
 A session ties tool connections and requests to an asker.
 
-1. The client sends `{"type":"session","asker":NAME}`, with `asker` null to ask as the
-   node. For a named asker, `pqp-agent` checks that the name is a pinned key with at
-   least one allowed version; otherwise it replies `refused` with the reason code and
-   closes.
+1. The client sends `{"type":"session","asker":NAME,"description":S}`, with `asker` null
+   to ask as the node. `description` is the caller's claim about what its requests are
+   for, within the limits `requests.md` gives the field; it may be empty. For a named
+   asker, `pqp-agent` checks that the name is a pinned key with at least one allowed
+   version; otherwise it replies `refused` with the reason code and closes.
 2. `pqp-agent` replies `{"type":"session","token":T,"versions":[…],"ssh-socket":PATH}`.
-   `token` is 128 random bits in hex. `versions` lists the asker's allowed versions
-   (identifier, form, public), empty when asking as the node. `ssh-socket` is a
-   per-session OpenSSH tool socket, or null when the node has no `[openssh]` table.
+   `token` is 128 random bits in hex. `versions` lists the asker's allowed versions,
+   each an object with `version` (the identifier), `algorithm` (the label), `form`, and
+   `public` (base64, as the fleet log pins it); it is empty when asking as the node.
+   `ssh-socket` is a per-session OpenSSH tool socket, or null when the node has no
+   `[openssh]` table.
+
+A request made for a session carries the session's `description` when it is not empty.
+Otherwise it carries what the adapter composes from the step (`openssh.md` does; the
+GnuPG adapter composes nothing), which may be empty.
 3. The session lasts until the connection closes. Then its token stops being accepted
    and its tool socket is removed.
 
@@ -207,16 +215,19 @@ that belongs to no session asks as the node.
 **Sessions for streams served here.** A node that serves a stream makes a session
 itself, without the control socket, for the tool it runs: the session's asker is the
 stream's asker, whatever it is (a pinned key, or `node/<name>` of the asking node), and
-its `sign` messages go down the stream instead of to a local client (`link.md`, "A
-private-key step on the serving node"). It ends when the stream ends.
+its `sign` messages go down the stream instead of to a local client (`link.md`,
+"`stream`"). It ends when the stream ends.
 
 ### `stream`
 
 A front that has no local data side runs its command line on another node through this
 conversation.
 
-1. The client sends `{"type":"stream","asker":NAME,"dialect":D,"argv":[…]}`, with
-   `asker` null to ask as the node.
+1. The client sends `{"type":"stream","asker":NAME,"description":S,"dialect":D,
+   "argv":[…]}`, with `asker` and `description` as in a session. `pqp-agent` answers
+   `{"type":"asker","versions":[…]}`, the same list a session's reply carries, so the
+   front can match its key references to versions before it is asked to sign; or
+   `refused`.
 2. `pqp-agent` picks the serving node (`link.md`, "Routing"), builds the stream's request
    from the command line as the adapter file says, and has it signed: by sending `sign`
    and reading `signed` on this connection for a named asker, or with the node key.
@@ -252,6 +263,7 @@ A caller names its asker through the environment of the front or command it runs
 | Variable        | Meaning                                                                        |
 |-----------------|--------------------------------------------------------------------------------|
 | `PQP_ASKER`     | The pinned key name to ask as. Unset: ask as the node                          |
+| `PQP_DESCRIPTION` | The caller's own words about what it is doing, sent as the session's `description` and shown to the owner as the asker's claim. Unset: empty |
 | `PQP_ASKER_KEY` | Where the asker's private key is, in the words of the tool that holds it: a private key file, or a public key file whose private half is in the `ssh-agent` named by `SSH_AUTH_SOCK`, for `sshsig`; for `openpgp`, the GnuPG home that holds the key, a slash, and the key's fingerprint (`gpg.md`). One reference per version, separated by `:` |
 
 The front or command opens a session, receives `sign` messages, and makes each mesh
@@ -284,7 +296,7 @@ control socket does not answer (for commands that need `run`).
 | `pqp-agent fleet attach FILE --version ID SIGNATURE` | Adds a raw signature file to the statement's signatures file, after verifying it |
 | `pqp-agent fleet submit FILE`                  | Sends the statement and its signatures to `run`             |
 | `pqp-agent fleet log`                          | Lists the statements this node holds: serial, time, note, and changes |
-| `pqp-agent fleet status`                       | Position and anchor, the fleet key versions and which are allowed, a warning when fewer than three are, banned labels, and any fork or held statement with its serial |
+| `pqp-agent fleet status`                       | Position and anchor, the fleet key versions and which are allowed, a warning when fewer than three are, banned labels, any fork or held statement with its serial, and any peer whose log has diverged |
 
 `fleet.md` gives the workflow these serve.
 

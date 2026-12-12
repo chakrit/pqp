@@ -154,7 +154,7 @@ listings are empty and a completed step is answered as a refusal with
 | `SCD <anything>`                             | `ERR 100696144 No such device <SCD>`                      |
 | `SIGKEY [--another] <keygrip>`               | Collected. `OK`                                           |
 | `SETKEY [--another] <keygrip>`               | Collected. `OK`                                           |
-| `SETKEYDESC <text>`                          | `OK`; dropped (see "Decisions")                           |
+| `SETKEYDESC <text>`                          | `OK`; dropped (see "Decisions derived here")                           |
 | `SETHASH <arguments>`                        | Collected. `OK`. When the first argument is `--inquire`: `S INQUIRE_MAXLEN 2048`, `INQUIRE TBSDATA`, collect the `D` lines and `END`, then `OK` |
 | `PKSIGN [arguments]`                         | Collected. The step is complete: operation `sign`         |
 | `PKDECRYPT [arguments]`                      | Collected. `S INQUIRE_MAXLEN 4096`, `INQUIRE CIPHERTEXT`, collect the `D` lines and `END`. The step is complete: operation `decrypt` |
@@ -357,10 +357,30 @@ world outside the fleet and is the operator's.
 
 **`publish`.** The export under "Public part". GnuPG has no place of its own that pqp
 publishes to; sending the result to a key server is the operator's. `EXPORT_RES 0 0 0`
-(no such key) is `engine-failed`.
+(no such key) is `engine-failed`. `pqp-agent key publish` writes the answer's `public`
+bytes to standard output as they are, binary, which is what `gpg --import` reads; it
+refuses to write them to a terminal and says to use a pipe or a file.
 
 Keys made this way have no passphrase: nobody is at the keys home to choose one.
 Protecting the keys home is the operator's.
+
+### After a rotation
+
+A new version is a new certificate with the same user id, `pqp:<key name>`. Applications
+find keys through the asking home, and what is there is the operator's work, as the
+philosophy says:
+
+1. On each node whose applications use the key, put the new public part into the asking
+   home: `pqp-agent key publish <name> | gpg --homedir <home> --import`.
+2. An application that names its signing key by the user id (`-u 'pqp:<key name>'`, or
+   `user.signingkey` in git set to it) runs unchanged once the old certificate is no
+   longer usable for signing in that asking home: delete it there, or import it after
+   the operator has expired it. While both certificates are present and valid, which
+   one `gpg` picks is `gpg`'s choice, and a request for the old one is refused with
+   `version-superseded` (`keys.md`).
+3. An application that names its key by fingerprint must be given the new fingerprint.
+4. Decryption needs nothing: `gpg` picks the key from the message, and the old version
+   keeps decrypting until it is retired.
 
 ## Mesh signatures: the `openpgp` form (duty 9)
 
@@ -407,8 +427,9 @@ is current.
 
 ## `pqp`
 
-`pqp` takes the command line `gpg` takes and adds no option of its own. It reads three
-environment variables: `PQP_ASKER` and `PQP_ASKER_KEY` (`agent.md`) and `PQP_SHAPE`.
+`pqp` takes the command line `gpg` takes and adds no option of its own. It reads four
+environment variables: `PQP_ASKER`, `PQP_ASKER_KEY`, and `PQP_DESCRIPTION` (`agent.md`),
+and `PQP_SHAPE`.
 
 | `PQP_SHAPE`  | Shape                                                             |
 |--------------|-------------------------------------------------------------------|
@@ -421,8 +442,9 @@ fails.
 
 ### The key-step shape
 
-1. Open a session on the control socket with the asker from `PQP_ASKER` (`agent.md`).
-   Read `program` and `home` from the `[gpg]` table of `agent.toml`.
+1. Open a session on the control socket with the asker from `PQP_ASKER` and the
+   description from `PQP_DESCRIPTION` (`agent.md`). Read `program` and `home` from the
+   `[gpg]` table of `agent.toml`.
 2. Start `program` with the caller's arguments unchanged and the caller's standard
    streams and environment, with two variables set: `GNUPGHOME` to `home`, and
    `PINENTRY_USER_DATA` to `pqp:<token>`. `gpg` forwards the second to what it takes for
@@ -438,8 +460,9 @@ A caller that passes its own `--homedir` reaches that home's own key holder, not
 
 1. Read the command line with the option list below. An argument off the list: fail
    with `command-not-allowed`, naming the argument.
-2. Replace each input-file argument and remove `--output` (below). Open the output file
-   if one was named: it must not exist unless `--yes` is among the arguments.
+2. Replace each input-file argument, and replace the value of `--output` with `-`
+   (below). Open the output file if one was named: it must not exist unless `--yes` is
+   among the arguments.
 3. Open a `stream` conversation on the control socket (`agent.md`) with dialect `gpg`
    and the resulting arguments.
 4. Once the stream is accepted, send each input file on its channel, then copy standard
@@ -497,7 +520,7 @@ or the next argument when nothing is left. `--` ends the options.
 | `--status-fd`                            | `1` or `2`                 | modifier                     |
 | `--keyid-format`                         | `none`, `short`, `0xshort`, `long`, `0xlong` | modifier   |
 | `--trust-model`                          | `pgp` or `always`          | modifier                     |
-| `-o`, `--output`                         | an output file             | handled by `pqp`; never sent |
+| `-o`, `--output`                         | an output file             | on the caller's command line, any file; in a stream's `argv`, only `-` |
 
 A key name is any string of at most 256 bytes. A command line needs at least one
 command. Commands of the signing class may be combined with each other; no other
@@ -505,7 +528,7 @@ combination is accepted. What the remaining arguments are depends on the class:
 
 | Class        | Remaining arguments                                                         |
 |--------------|-----------------------------------------------------------------------------|
-| signing      | At most one input file. A named input file requires `--output`, because `gpg` would otherwise write a file named after its input on the serving node |
+| signing      | At most one input file. A named input file requires `--output` on the caller's command line, because `gpg` would otherwise write a file named after its input |
 | decrypting   | At most one input file                                                      |
 | verifying    | One or two input files: the signature, then the signed data                 |
 | listing      | Any number of key names; no files                                           |
@@ -522,9 +545,9 @@ the command line. It has no output-file channels.
 - A named input file is replaced in `argv` by `pqp-channel:<n>`, and `pqp` sends the
   file's bytes on channel n. The serving node stores it for the life of the stream
   (`link.md`); a caller who wants nothing stored there gives the data on standard input.
-- `--output <file>` and its value are removed from `argv`. The tool then writes to its
-  standard output, and `pqp` writes channel 1 to the file. No output file exists on the
-  serving node.
+- `--output <file>` is sent as `--output -`. The tool then writes to its standard
+  output, and `pqp` writes channel 1 to the file. No output file exists on the serving
+  node.
 
 ### Serving
 
@@ -532,14 +555,15 @@ the command line. It has no output-file channels.
 
 1. The command-line check (`requests.md`, check 14). Read `argv` with the option list.
    An argument off the list, a value outside its column, a file position holding
-   anything but `-` or `pqp-channel:<n>` with n counting up from 3 in order, or `-o` or
-   `--output`: refused, `command-not-allowed`. The check also yields the file channels
-   the stream has.
+   anything but `-` or `pqp-channel:<n>` with n counting up from 3 in order, an
+   `--output` whose value is not `-`, or a signing command with a named input file and
+   no `--output`: refused, `command-not-allowed`. The check also yields the file
+   channels the stream has.
 2. Once the input files are stored in the stream's directory, put each one's path in
    the place of its `pqp-channel:<n>`.
 3. Open a session on this node for the stream's asker, whose signatures come down the
-   stream (`link.md`, "A private-key step on the serving node"). Run `<program> --batch
-   --no-tty <argv>` in the stream's directory, with an environment of exactly
+   stream (`link.md`, "`stream`"). Run `<program> --batch --no-tty <argv>` in the
+   stream's directory, with an environment of exactly
    `GNUPGHOME=<home>` and `PINENTRY_USER_DATA=pqp:<token>` and the stream's three
    standard channels on its standard streams.
 4. When `gpg` exits, close the session and report its exit status.
@@ -620,6 +644,9 @@ Run in the key-step shape and again in the stream shape. The first seven are wha
 - **Status lines other than those captured** (`S` lines after `PKSIGN` or `PKDECRYPT`)
   are passed through by rule; none was seen in the transcripts.
 - **GnuPG 2.5.25**, the latest release, was not run; all trials are 2.5.24.
+- **`--output -`** making `gpg` write to standard output, and which of two valid
+  certificates with one user id `gpg` picks for `-u`, are from memory. The stream
+  shape's handling of output files and "After a rotation" depend on them.
 - **`--list-config`** omits the algorithm ids `--allow-9980` can make (27, 35 to 40), so
   the supported-names report is incomplete for those.
 - **macOS.** The socket path of a home on a machine without `/run/user` is from source

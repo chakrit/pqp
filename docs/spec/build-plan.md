@@ -97,7 +97,7 @@ the key table), `engines.md` (inventory), `agent.md` (`run`, `status`, `nodes`, 
 
 Build: `gossip`, `key`, `route`, `control`, `daemon`, the rest of `config`
 (`agent.toml`), `engine` with the fake engine, `command` for the reports and for `fleet
-submit` and `fleet status`;
+submit`, `fleet status`, and `key adopt`;
 `append_custody_event`, `bind_local_socket`, `remove_local_socket`.
 
 Done when, in the mesh harness: three nodes each end with the same table; a claim that
@@ -110,7 +110,8 @@ machine show each other in `pqp-agent nodes`.
 Specs: `requests.md`, `policy.md`, `shipped-algorithms.md` (sealing).
 
 Build: `request`, `policy` judging, `record`, `perform` without approval, the `request`
-and `deliver` conversations; `append_record_entry`. The asker is the node.
+and `deliver` conversations; `append_record_entry`; `pqp-agent record`. The asker is the
+node.
 
 Done when the mesh harness passes every item of `testing.md` layer 3 that needs neither
 approval, a stream, nor management, including one test per reason code reachable so far.
@@ -171,8 +172,8 @@ exits distinctly.
 Specs: `keys.md` (the verbs, adopt, migrate), `gpg.md` and `openssh.md` (the tool
 commands).
 
-Build: duty 7 in both adapters; `pqp-agent key …`, `pqp-agent migrate`; the reports'
-"banned" and "algorithm not admitted" marks.
+Build: duty 7 in both adapters; `pqp-agent key generate | rotate | retire | publish`,
+`pqp-agent migrate`; the reports' "banned" and "algorithm not admitted" marks.
 
 Done when: the management items of layer 3 pass; the end-to-end switch test in
 `testing.md` passes; `pqp-agent engines` and `pqp-agent keys` show where the

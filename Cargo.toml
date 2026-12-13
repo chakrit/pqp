@@ -1,0 +1,9 @@
+[package]
+name = "pqp"
+version = "0.1.0"
+edition = "2024"
+description = "A mesh that connects whoever needs a cryptographic operation to whatever can perform it"
+publish = false
+
+[dependencies]
+thiserror = "2.0.21"

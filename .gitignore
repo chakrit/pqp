@@ -26,3 +26,5 @@ Thumbs.db
 .pi/skills
 ace.local.toml
 # end ACE
+/target
+/tmp

@@ -39,7 +39,6 @@ impl NodeName {
     }
 }
 
-/// Names under `node/` are node keys (`keys.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyName(Box<str>);
 
@@ -50,10 +49,6 @@ impl KeyName {
         }
 
         Ok(Self(text.into()))
-    }
-
-    pub fn is_node_key(&self) -> bool {
-        self.0.starts_with(NODE_KEY_PREFIX)
     }
 
     pub fn as_str(&self) -> &str {
@@ -222,8 +217,6 @@ impl SignatureForm {
         }
     }
 }
-
-const NODE_KEY_PREFIX: &str = "node/";
 
 /// `[a-z0-9-]{1,32}`: node names and algorithm labels.
 fn is_short_name(text: &str) -> bool {
@@ -404,28 +397,6 @@ mod tests {
         }
     }
 
-    // keys.md: names under `node/` are node keys.
-
-    #[test]
-    fn key_name_under_node_prefix_is_a_node_key() {
-        for text in ["node/gz44", "node/a.b"] {
-            assert!(
-                matches!(KeyName::parse(text), Ok(k) if k.is_node_key()),
-                "{text:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn key_name_outside_node_prefix_is_not_a_node_key() {
-        for text in ["node", "nodes/gz44", "node-gz44", "gz44/node/x"] {
-            assert!(
-                matches!(KeyName::parse(text), Ok(k) if !k.is_node_key()),
-                "{text:?}"
-            );
-        }
-    }
-
     // Version identifiers and request ids: 32 lowercase hex characters.
 
     #[test]
@@ -496,6 +467,7 @@ mod tests {
             (Dialect::Sshsig, "sshsig"),
             (Dialect::Pqp, "pqp"),
         ];
+
         for (dialect, label) in table {
             assert_eq!(dialect.label(), label);
             assert!(matches!(Dialect::parse(label), Ok(d) if d == dialect), "{label:?}");
@@ -523,6 +495,7 @@ mod tests {
             (Operation::Retire, "retire"),
             (Operation::Publish, "publish"),
         ];
+
         for (operation, label) in table {
             assert_eq!(operation.label(), label);
             assert!(matches!(Operation::parse(label), Ok(o) if o == operation), "{label:?}");
@@ -545,6 +518,7 @@ mod tests {
             (SignatureForm::Sshsig, "sshsig"),
             (SignatureForm::Openpgp, "openpgp"),
         ];
+
         for (form, label) in table {
             assert_eq!(form.label(), label);
             assert!(matches!(SignatureForm::parse(label), Ok(f) if f == form), "{label:?}");

@@ -474,15 +474,25 @@ caller's own machine. A caller whose own configuration names private key files g
 3. Check the command line against the stream option list below, exactly as the serving
    node will. Refused: print `pqssh: command-not-allowed: <the argument and why>` and
    exit 255.
-4. Open a `stream` conversation on the control socket with dialect `ssh` and the
-   command line as `argv` (`agent.md`, "`stream`"). The stream request's `input` is the
-   UTF-8 JSON `{"argv": [<arguments>]}`, the caller's arguments unchanged, as for the
-   `gpg` dialect (`gpg.md`). `pqp-agent` picks the serving node
+4. Decide whether the stream has a terminal, by `ssh`'s own rule: yes when `pqssh`'s
+   standard input is a terminal and either `-t` was given or the command line has no
+   remote command, unless `-T` was given; otherwise no. (`ssh -tt`, a terminal without
+   one on the caller's side, has no stream equivalent; a second `-t` is read as one.)
+5. Open a `stream` conversation on the control socket with dialect `ssh`, the command
+   line as `argv`, and the terminal (`agent.md`, "`stream`"). The stream request's
+   `input` is the UTF-8 JSON `{"argv": [<arguments>], "terminal": T}`: the caller's
+   arguments unchanged, as for the `gpg` dialect (`gpg.md`), and `T` either `null` or
+   `{"term": <the caller's TERM>, "rows": R, "cols": C}` with the caller's window size.
+   `term` matches `[A-Za-z0-9._+-]{1,64}`; a stream with a terminal and no usable `TERM`
+   is sent with `vt100`. `R` and `C` are 1 to 65,535. `pqp-agent` picks the serving node
    and carries the stream (`link.md`).
-5. Copy standard input to channel 0 until it ends, then close the channel; write
-   channel 1 to standard output and channel 2 to standard error as they arrive; answer
-   `sign` messages as in the local shape.
-6. On the final frame, exit with the engine's exit status, or with 255 when the
+6. Without a terminal: copy standard input to channel 0 until it ends, then close the
+   channel; write channel 1 to standard output and channel 2 to standard error as they
+   arrive. With a terminal: put the caller's terminal in raw mode, copy it to channel
+   0, write channel 1 to standard output, send `resize` on each `SIGWINCH`, and restore
+   the terminal's mode before exiting, whatever the reason (`link.md`, "A terminal").
+   Either way, answer `sign` messages as in the local shape.
+7. On the final frame, exit with the engine's exit status, or with 255 when the
    outcome's `exit` says a signal ended it. On a refusal, a mesh failure,
    or a stream that ends before its final frame (`cut-off`), print `pqssh: <code>:
    <detail>` and exit 255. Output already written stays written; acting on it is the
@@ -509,7 +519,8 @@ anything not listed, and builds a new command line:
 
 ```
 <program-dir>/ssh -F none -o IdentityAgent=<stream socket> -o IdentityFile=none
-    -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o RequestTTY=no
+    -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no
+    -o EscapeChar=none -o RequestTTY=<no, or force on a stream with a terminal>
     <accepted options, in the caller's order> -- <destination> <command words>
 ```
 
@@ -520,12 +531,19 @@ anything not listed, and builds a new command line:
 | `-o IdentityFile=none`         | The serving user's own key files are never offered for the caller |
 | `-o BatchMode=yes`             | Nothing can prompt; there is nobody to answer                  |
 | `-o StrictHostKeyChecking=yes`, `-o UpdateHostKeys=no` | The serving node's known hosts are read, never written |
-| `-o RequestTTY=no`             | No terminal (below)                                            |
+| `-o EscapeChar=none`           | Typed `~` sequences cannot reach the serving `ssh`'s own commands (forwarding, suspending) |
+| `-o RequestTTY=`               | A remote terminal exactly when the stream has one, whatever the caller's arguments say (below) |
 | `--` before the destination    | Nothing after it is read as an option                          |
 
 The forced options come first, so no later option can replace them. The environment of
-the serving `ssh` holds only `HOME`. Standard input, output, and error are stream
-channels 0, 1, and 2 (`link.md`); the `ssh` dialect uses no file channels.
+the serving `ssh` holds only `HOME`, and on a stream with a terminal also `TERM` from the
+request. Standard input, output, and error are stream channels 0, 1, and 2, or the
+pseudo-terminal on a stream with a terminal (`link.md`); the `ssh` dialect uses no file
+channels.
+
+The serving node's command-line check also reads `terminal`: it is `null` or an object
+with exactly `term`, `rows`, and `cols` within the limits of the stream shape, step 5;
+otherwise `command-not-allowed`.
 
 ### Reading the command line
 
@@ -556,7 +574,7 @@ Anything not in this table is refused.
 | `-C`, `-o Compression=`        | none; `yes`, `no`                      | Affects only the connection                |
 | `-q`, `-v`, `-o LogLevel=`     | none; `QUIET`, `FATAL`, `ERROR`, `INFO`, `VERBOSE`, `DEBUG`, `DEBUG1`, `DEBUG2`, `DEBUG3` | What reaches standard error |
 | `-n`                           | none                                   | Standard input is not read                 |
-| `-T`                           | none                                   | Asks for what streams always do            |
+| `-t`, `-T`                     | none                                   | Read by `pqssh` to decide the terminal; the forced `RequestTTY` decides for the serving `ssh` |
 | `-s`                           | none                                   | The command is a subsystem; `sftp` and `scp` need it |
 | `-o ConnectTimeout=`           | 1 to 600                               | Timing of the connection                   |
 | `-o ServerAliveInterval=`      | 0 to 3600                              | Timing of the connection                   |
@@ -564,7 +582,7 @@ Anything not in this table is refused.
 | `-x`, `-o ForwardX11=`         | none; `no`                             | Turns a local effect off                   |
 | `-a`, `-o ForwardAgent=`       | none; `no`                             | Turns a local effect off                   |
 | `-o BatchMode=`                | `yes`                                  | Already forced; `scp` and `sftp` pass it   |
-| `-o RequestTTY=`               | `no`                                   | Already forced; `scp` and `sftp` pass it   |
+| `-o RequestTTY=`               | `no`                                   | `scp` and `sftp` pass it; the forced value wins |
 | `-o PermitLocalCommand=`       | `no`                                   | Turns a local effect off; `scp` and `sftp` pass it |
 | `-o ClearAllForwardings=`      | `yes`                                  | Turns a local effect off; `scp` and `sftp` pass it |
 | `-o RemoteCommand=`            | `none`                                 | Turns a local expansion off; `scp` and `sftp` pass it |
@@ -577,7 +595,7 @@ case and the value exactly as listed. The form with a space instead of `=` is re
 Refused, among everything else, are all options that the vendor file lists as running a
 local program, reading or writing a path the caller names, listening locally, or
 changing which credentials or host-trust data are used: `-F`, `-i`, `-J`, `-L`, `-R`,
-`-D`, `-W`, `-w`, `-S`, `-M`, `-O`, `-E`, `-A`, `-X`, `-Y`, `-I`, `-t`, `-f`, `-G`,
+`-D`, `-W`, `-w`, `-S`, `-M`, `-O`, `-E`, `-A`, `-X`, `-Y`, `-I`, `-f`, `-G`,
 `-e`, `-b`, `-B`, `-c`, `-m`, `-P`, `-K`, and every `-o` keyword not in the table,
 `ProxyCommand`, `LocalCommand`, `KnownHostsCommand`, `UserKnownHostsFile`,
 `IdentityFile`, `IdentityAgent`, `SetEnv`, and `Match`-selecting keywords among them.
@@ -587,19 +605,17 @@ the application command line that needs it (`testing.md`, layer 5).
 
 ### Terminals
 
-A stream has no terminal. The serving `ssh` runs with pipes for its three streams, as
-`ssh` does when its standard input is not a terminal: a remote command runs and its
-output flows; with no command, the remote shell reads commands from standard input
-without a prompt. `-t` is refused.
+The `ssh` dialect is the one that may ask for a terminal. `pqssh` decides as `ssh` would
+(the stream shape, step 4), and the stream carries the session as `link.md`, "A
+terminal", says: the serving `ssh` runs on a pseudo-terminal, requests a remote terminal
+because `RequestTTY=force`, and puts its own side in raw mode as it does on any
+terminal. An interactive login through a stream therefore behaves as one through `ssh`
+on the caller's own machine, with the serving node's known hosts and without `~`
+escapes.
 
-An interactive session through a stream would need three things: a pseudo-terminal on
-the serving node for `ssh` to run in, raw mode on the asking node's terminal, and the
-window size and its changes carried between them. None is designed: the standard library
-can neither create a pseudo-terminal nor set raw mode without `unsafe`, no crate for
-either is among the dependencies (`crate.md`), and `link.md` has no frame for a window
-size. Interactive `pqssh` works in the local shape. From `link.md` the `ssh` dialect
-uses channels 0, 1, and 2, the `sign` and `signed` messages for a nested key step, and
-the final `reply`.
+Without a terminal the serving `ssh` runs with pipes: a remote command runs and its
+output flows; with no command, the remote shell reads commands from standard input
+without a prompt. This is what `scp`, `sftp`, `git`, and a script on standard input get.
 
 ## `sshd` with a host key held elsewhere
 
@@ -644,7 +660,7 @@ program are captured by the test from the versions under test, not taken from th
 |----------------------------------------------|--------------------------------------------------------------|--------|
 | Remote command                               | `pqssh -p <port> <user>@<host> <command>`                    | yes    |
 | Commands on standard input                   | `pqssh <user>@<host> < script`                               | yes    |
-| Interactive login                            | `pqssh <user>@<host>` on a terminal                          | no     |
+| Interactive login                            | `pqssh <user>@<host>` on a terminal                          | yes    |
 | A key chosen by its public file              | `pqssh -i <key.pub> <user>@<host> <command>`                 | no     |
 | Through a jump host                          | `pqssh -J <user>@<jump> <user>@<host> <command>`             | no     |
 | `git` over SSH                               | `GIT_SSH_COMMAND=pqssh GIT_SSH_VARIANT=ssh git clone`, `fetch`, `push` | yes |
@@ -695,7 +711,8 @@ program are captured by the test from the versions under test, not taken from th
     the destination, reads no configuration file, and offers none of its own keys.
 15. A streamed command line must name the remote user, and may not have a word
     beginning with `-` after the destination.
-16. Streams have no terminal; interactive sessions through a stream are not designed.
+16. A stream has a terminal exactly when `ssh` on the caller's machine would have
+    requested one; the serving `ssh` is forced to match, with `~` escapes off.
 17. The description of an OpenSSH step names the sshsig namespace and the bound host
     key, when the step has them.
 
@@ -731,5 +748,13 @@ this file corrected where the check disagrees.
   seen; whether it closes the connection was not separated out. This file closes it.
 - The option tables behind the refused list were read from OpenBSD-current man pages,
   not compared against 10.6p2.
+- That `ssh` started on a pseudo-terminal that is not its controlling terminal requests
+  a remote terminal with `RequestTTY=force`, sets raw mode on its standard input, and
+  reads the window size again on `SIGWINCH` sent to it directly (memory). If it needs a
+  controlling terminal, the serving node must make the pseudo-terminal one; that needs a
+  crate whose safe interface does it (`crate.md`) or the owner's word on `unsafe`.
+- That `EscapeChar=none` turns off every `~` sequence, and that `RequestTTY=force`
+  given first wins over a later `RequestTTY=no` from `scp` or `sftp` (memory; both rest
+  on `ssh` taking the first value it obtains).
 - The output of `ssh -Q key` on 10.6p2, and the wire form of `ssh-mldsa44-ed25519`
   keys. Nothing here reads either beyond the type string.

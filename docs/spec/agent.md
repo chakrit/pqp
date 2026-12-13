@@ -174,12 +174,12 @@ A session ties tool connections and requests to an asker.
    `public` (base64, as the fleet log pins it); it is empty when asking as the node.
    `ssh-socket` is a per-session OpenSSH tool socket, or null when the node has no
    `[openssh]` table.
+3. The session lasts until the connection closes. Then its token stops being accepted
+   and its tool socket is removed.
 
 A request made for a session carries the session's `description` when it is not empty.
 Otherwise it carries what the adapter composes from the step (`openssh.md` does; the
 GnuPG adapter composes nothing), which may be empty.
-3. The session lasts until the connection closes. Then its token stops being accepted
-   and its tool socket is removed.
 
 During a session:
 
@@ -224,7 +224,9 @@ A front that has no local data side runs its command line on another node throug
 conversation.
 
 1. The client sends `{"type":"stream","asker":NAME,"description":S,"dialect":D,
-   "argv":[…]}`, with `asker` and `description` as in a session. `pqp-agent` answers
+   "argv":[…],"terminal":T}`, with `asker` and `description` as in a session, and `T`
+   null or the terminal object the adapter file defines (`openssh.md`, "The stream
+   shape"; `gpg` streams send null). `pqp-agent` answers
    `{"type":"asker","versions":[…]}`, the same list a session's reply carries, so the
    front can match its key references to versions before it is asked to sign; or
    `refused`.
@@ -236,7 +238,7 @@ conversation.
    repeats step 2.
 4. From then on every message and data frame of `link.md`'s `stream` conversation passes
    between this socket and the connection unchanged, in both directions: `accepted`,
-   data, `close`, `sign`, `signed`, `unsigned`, `waiting`, and the final
+   data, `close`, `resize`, `sign`, `signed`, `unsigned`, `waiting`, and the final
    `reply`. `pqp-agent` checks a `sign` that comes from the serving node as `link.md`
    says before passing it on, and checks the final `reply`'s signature before passing it
    on.
@@ -353,8 +355,9 @@ The terminal surface prints, for each pending request, everything `requests.md`,
 "Approval", step 5 says a surface must show: the asker, the operation, the key name,
 version, and algorithm label, the performer and receiver, the expiry, the description
 under the heading "asker's claim (not checked)", and then the SHA-256 of the input for a
-key step, the dialect and full command line for a stream, or the parameters for a
-management verb. It then asks `approve? [y/N]`. Anything but `y` denies.
+key step, the dialect, full command line, and whether it asks for a terminal for a
+stream, or the parameters for a management verb. It then asks `approve? [y/N]`.
+Anything but `y` denies.
 
 A second kind of surface (a desktop notification, a phone) is another client of the same
 conversation. Nothing in `pqp-agent` changes for it.

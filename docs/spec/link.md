@@ -345,6 +345,10 @@ Channels:
 | 2             | The tool's standard error          | serving to asking            |
 | 3 to 65,535   | One file each, numbered by the adapter from the command line (`gpg.md`, `openssh.md`) | fixed per file by the adapter: input files to serving, output files to asking |
 
+On a stream with a terminal ("A terminal", below), channel 0 carries what is typed and
+channel 1 what the terminal shows; channel 2 is unused, since a terminal carries the
+tool's standard error with its output.
+
 Data on a channel that does not exist for this stream, in the wrong direction, or after
 its `close`, ends the connection.
 
@@ -357,6 +361,7 @@ Messages:
 | serving            | `{"type":"accepted"}`                                | The checks passed; the stream runs    |
 | either             | a `D` frame                                          | Channel data, at most 65,533 bytes of it |
 | either             | `{"type":"close","channel":C}`                       | The sender has no more data for C     |
+| asking             | `{"type":"resize","rows":R,"cols":C}`                | The caller's terminal changed size; only on a stream with a terminal. `R` and `C` are 1 to 65,535 |
 | serving            | `{"type":"sign","n":N,"bytes":B}`                    | A private-key step arose; sign these bytes as the stream's asker |
 | asking             | `{"type":"signed","n":N,"signatures":[…]}`           | Signed                                |
 | asking             | `{"type":"unsigned","n":N,"text":S}`                 | Not signed                            |
@@ -379,7 +384,8 @@ The serving node:
    from the caller is ever opened on the serving node.
 4. Starts the tool with pipes for its three standard streams and copies: channel 0 to
    its standard input, closing it on `close`; its standard output and standard error to
-   channels 1 and 2 as they are produced.
+   channels 1 and 2 as they are produced. On a stream with a terminal it starts the tool
+   on a new pseudo-terminal instead (below).
 5. When the tool exits: sends what remains of channels 1 and 2 and their `close`; sends
    each output file in full, ended by `close`; sends `reply` whose outcome is `done`
    with the tool's own exit in `exit` (`requests.md`, "The outcome"); removes the
@@ -389,8 +395,26 @@ The asking node, after `accepted`: sends every input file in full; only then sta
 copying the caller's standard input to channel 0. It writes channels 1 and 2 and output
 files to the caller as they arrive.
 
-**No terminal.** A tool run for a stream never has a terminal. A command that needs one
-(an interactive login) works only where the tool runs on the caller's own machine.
+**A terminal.** A stream's request may ask for a terminal, in the dialect's own `input`,
+so the asker signs it and an approver sees it; the adapter file says which dialects
+allow one and how (`openssh.md`; `gpg` never does). The request gives the terminal type
+and the caller's window size.
+
+- The serving node opens a new pseudo-terminal of that size and starts the tool with
+  the terminal's secondary side as its standard input, output, and error, and the
+  terminal type in `TERM`. It copies channel 0 to the terminal and everything the
+  terminal shows to channel 1. On `resize` it sets the terminal's size and sends the
+  tool `SIGWINCH`, which tells the tool to read the size again. When the tool exits,
+  the serving node sends what remains of channel 1, its `close`, and the `reply`, as in
+  step 5.
+- The asking side puts the caller's terminal in raw mode once the stream is accepted,
+  so every key, Ctrl-C included, travels on channel 0 as a byte and the tool on the far
+  side decides what it means. It restores the terminal's mode on every way the stream
+  ends. It sends `resize` whenever the caller's window changes size. It does not send
+  `close` for channel 0; the terminal's input ends when the tool exits.
+
+There is no message for a signal: in raw mode, keys that would signal locally are input
+to the tool.
 
 **Files are stored, standard streams are not.** An input or output file exists on the
 serving node's disk for the life of the stream. Standard input and output pass straight
@@ -622,8 +646,9 @@ identity are absent, since a node need not prove itself to itself.
 13. A stream has no flow-control messages; TCP holds back a fast writer.
 14. The asking `pqp-agent` signs a step that arose on the serving node only for `sign`
     and `decrypt`, addressed back to that serving node.
-15. A stream gives the tool no terminal and has no message for signals; ending the
-    connection stops the tool. Interactive sessions through a stream are not designed.
+15. A stream may run its tool on a pseudo-terminal, asked for in the signed request.
+    The caller's terminal is raw, so keys reach the tool as bytes; window size travels
+    as `resize`; there is no message for signals; ending the connection stops the tool.
 16. An advertisement's `seq` is the issue time in milliseconds, so it keeps rising
     across restarts without anything being stored.
 17. Candidates are ordered: this node first, then by node name.

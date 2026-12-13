@@ -159,13 +159,14 @@ through the standing socket, and a real `sshd` serves with a host key held throu
 Specs: `link.md` (the stream conversation), `gpg.md` and `openssh.md` (option lists,
 the fronts' stream shape), `policy.md` (stream rules).
 
-Build: duty 8 in both adapters; the stream client in `front`; nested key steps;
-`make_stream_directory`, `write_stream_file`, `remove_stream_directory`,
-`write_output_file`.
+Build: duty 8 in both adapters; the stream client in `front`; nested key steps; streams
+with a terminal (`link.md`, "A terminal"); `make_stream_directory`, `write_stream_file`,
+`remove_stream_directory`, `write_output_file`, `resize_tool_terminal`,
+`make_terminal_raw`. First confirm the terminal crates as `crate.md` says.
 
-Done when: the stream items of layer 3 pass; layer 5 passes through the stream shape;
-end to end, a file larger than memory is signed through a stream and the cut-off case
-exits distinctly.
+Done when: the stream items of layer 3 pass; layer 5 passes through the stream shape,
+the interactive login included; end to end, a file larger than memory is signed through
+a stream and the cut-off case exits distinctly.
 
 ### 10. Key management and the switch
 

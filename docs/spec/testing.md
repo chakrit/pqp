@@ -83,6 +83,8 @@ The suite covers, at least:
 - a custody claim from a node that policy does not let hold the name;
 - a stream that completes, one whose engine fails, and one cut off before the final
   frame, each seen distinctly by the asking side;
+- a stream with a terminal: typed bytes reach the tool, `resize` reaches it as a new
+  size, and the caller's terminal mode is restored on each of those three endings;
 - a private-key step arising on the serving node of a stream, signed by the stream's
   asker;
 - each management verb, and migration over a fleet with one key that cannot rotate.

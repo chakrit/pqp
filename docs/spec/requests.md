@@ -51,7 +51,7 @@ All fields are required, except as this table says:
 |------------|-----------------------------|--------------------------|--------------------------------------------|
 | `sign`     | name and version            | `gpg-agent`, `ssh-agent` | One private-key step (`gpg.md`, `openssh.md`) |
 | `decrypt`  | name and version            | `gpg-agent`              | One private-key step (`gpg.md`)            |
-| `stream`   | absent                      | `gpg`, `ssh`             | The command line (`gpg.md`, `openssh.md`)  |
+| `stream`   | absent                      | `gpg`, `ssh`             | The command line, and for `ssh` whether it has a terminal (`gpg.md`, `openssh.md`) |
 | `approve`  | name and version (approver) | `openpgp`, `sshsig`      | The envelope to approve, as received       |
 | `generate` | name only; no `version`     | `gpg`, `ssh-keygen`      | JSON parameters (`keys.md`)                |
 | `rotate`   | name and version            | `gpg`, `ssh-keygen`      | JSON parameters (`keys.md`)                |
@@ -355,8 +355,8 @@ At the performer P, for a request R:
      performer and the receiver; the expiry;
    - `description`, labelled as the asker's own claim, not checked by pqp;
    - for a key step, the SHA-256 of the input, since the step's bytes mean nothing to a
-     person; for a stream, the dialect and the full command line; for a management
-     verb, its parameters.
+     person; for a stream, the dialect, the full command line, and whether it asks for
+     a terminal; for a management verb, its parameters.
 6. The owner consents: A's adapter signs the bytes `pqp-v1 approval`, newline, the inner
    request bytes, with that version (`engines.md`, duty 9); the tool may ask for its own
    PIN or touch, within `STEP_LIMIT`. The answer is `{"approvals": [<mesh signature>]}`.
@@ -553,5 +553,6 @@ node's user; it is evidence of what the node did, not proof against that user.
   tighten them.
 - `EXPIRY_PLAIN` is not measured. Measure connect, handshake, and checks between two
   nodes and set it to the slowest successful run plus a small margin.
-- That GnuPG and OpenSSH each have a distinct error a key holder can return for "no such
-  key", "refused", and "unavailable"; `gpg.md` and `openssh.md` must name them.
+- The tool errors for "no such key", "refused", and "unavailable": `gpg.md` names three
+  GnuPG errors (one of them computed, not seen; its "Not verified"); the ssh-agent
+  protocol has one failure reply for all three (`openssh.md`, "Making a step").

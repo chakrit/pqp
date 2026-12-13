@@ -78,7 +78,9 @@ reads. Before adding a mutation, look here for its owner.
 | `remove_local_socket`      | Removes a Unix socket file the process created                |
 | `listen_for_nodes`         | Opens the TCP listener                                        |
 | `dial_node`                | Opens a TCP connection to a node's address                    |
-| `start_tool`               | Starts a tool's program with given arguments, environment, and streams, and returns a handle that waits for it |
+| `start_tool`               | Starts a tool's program with given arguments, environment, and streams (pipes, or a new pseudo-terminal of a given size), and returns a handle that waits for it |
+| `resize_tool_terminal`     | Sets the size of a started tool's pseudo-terminal and sends the tool `SIGWINCH` |
+| `make_terminal_raw`        | Puts the caller's terminal in raw mode, in `pqssh`, and restores its mode when its guard drops |
 | `stop_tool`                | Stops a tool that `start_tool` started (a cut-off stream, a command past its limit) |
 | `make_stream_directory`    | Creates the directory that holds one stream's files on the serving node |
 | `write_stream_file`        | Stores one input file of a stream in that directory           |
@@ -147,9 +149,16 @@ appear in `Cargo.lock`.
 | The shipped signature algorithms       | `ed25519-dalek`, `ml-dsa`, `slh-dsa`              |
 | Wiping secrets                         | `zeroize`                                         |
 | Scratch files and test sandboxes       | `tempfile`                                        |
+| Pseudo-terminals, raw mode, window size, signalling a tool (streams with a terminal) | `rustix`, features `pty`, `termios`, `process` |
+| Learning of window changes in `pqssh`  | `signal-hook`                                     |
 | Tests of the three programs            | `assert_cmd`, `predicates` (development only)     |
 
 `pqp` and `pqssh` do not use `clap`: their command lines belong to `gpg` and `ssh`.
+
+The two terminal crates are named from memory. Slice 9 confirms, before using them, that
+their safe interfaces open a pseudo-terminal, set and restore raw mode, set and read a
+window size, send a signal to a child, and deliver `SIGWINCH` to a thread. If one does
+not, stop and raise it; do not write `unsafe`.
 
 Not needed, and not to be added without the owner's word: an async runtime, a TLS
 library, an HTTP client, an SSH or OpenPGP library, a logging framework. Diagnostics go

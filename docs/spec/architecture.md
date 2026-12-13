@@ -360,7 +360,10 @@ The philosophy did not state these. Strike any.
    the OpenSSL command line.
 5. Link protection includes each node's own key. pqp creates it, signs with it, and
    opens answers sealed to it. This is the only private key pqp ever holds, and it is
-   what lets a machine with no engine at all take part.
+   what lets a machine with no engine at all take part. The owner, 2026-12-13, asked
+   whether this goes beyond the philosophy's "the link protection, and nothing else":
+   "so how does link protection work when nodes have no key again?" and "i'm being
+   sarcastic".
 6. A signature by any name needs every allowed version of that name. One rule covers the
    fleet key, node keys, askers, and approvers.
 7. Keys that sign requests or approvals are pinned in the fleet log. Other keys get
@@ -378,8 +381,7 @@ The philosophy did not state these. Strike any.
 13. Nodes connect directly to each other for each request; advertisements spread by
     gossip. There is no relaying of requests through other nodes.
 14. The first link is direct TCP, taken from the philosophy's example of "direct
-    connections over a tailnet". The coding rules name NATS for message passing; a NATS
-    link is not designed.
+    connections over a tailnet".
 15. Connections and sealed answers both use one published construction, HPKE with the
     X-Wing hybrid of ML-KEM-768 and X25519, so pqp writes no key schedule of its own.
     The hybrid is fixed: banning one of its two algorithms changes nothing on the wire
@@ -395,10 +397,6 @@ The philosophy did not state these. Strike any.
 - An adapter for age, sops, or a key server. `../vendor/age-and-key-servers.md` records
   that their cuts fit the same model.
 - Approval surfaces other than the terminal.
-- A terminal for a streamed command. A stream carries a command and its pipes; an
-  interactive `ssh` login works only where `ssh` runs on the caller's own machine
-  (`openssh.md`, "Terminals"). The philosophy's "streams the session" is met for
-  commands and file transfer, not for interactive use.
 - A link for nodes that cannot reach each other directly.
 - Reading records across the fleet.
 - A licence for the repository.

@@ -384,5 +384,6 @@ full identifiers and the public part of each version.
 
 - That each adapter's handle is the same on every node for the same key, so that a key
   copied to two nodes yields one version identifier. It holds for an SSH public key blob
-  by construction. For GnuPG the handle is built from keygrips, and a post-quantum
-  composite key has two (`../vendor/gnupg.md`); `gpg.md` must fix their order.
+  by construction. For GnuPG the handle is built from keygrips, in the order `gpg` lists
+  them (`gpg.md`, "Keys"); that a keygrip and that order depend only on the key is in
+  `gpg.md`, "Not verified".

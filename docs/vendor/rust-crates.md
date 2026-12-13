@@ -83,5 +83,6 @@ licenses are MIT and/or Apache-2.0 except `ed25519-dalek` (BSD-3-Clause).
 
 ## Stale in `builtin-crypto.md`
 
-`hpke` is 0.15.3, not 0.15.2 (`shipped-algorithms.md` also names 0.15.2); `ml-kem` is
-0.3.8, not 0.3.7, with new SIMD code one day old and MSRV 1.89.
+Corrected there on 2026-12-13: `hpke` is 0.15.3, not 0.15.2, and `ml-kem` is 0.3.8,
+not 0.3.7, with new SIMD code and MSRV 1.89. `shipped-algorithms.md` still names 0.15.2
+and 0.3.7.

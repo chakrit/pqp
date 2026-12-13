@@ -1,4 +1,4 @@
-<!-- derived from: crates.io API, docs.rs, RustCrypto and dalek repositories, OpenSSL 3.5.10 on ga42 and its manual pages, FIPS 203/204/205, IETF datatracker @ 2026-12-12 -->
+<!-- derived from: crates.io API, docs.rs, RustCrypto and dalek repositories, OpenSSL 3.5.10 on ga42 and its manual pages, FIPS 203/204/205, IETF datatracker @ 2026-12-12; sections 1, 6.3, 7 re-checked against crates.io, docs.rs, crate sources and OSV @ 2026-12-13 -->
 
 # Built-in cryptography: Rust crates and OpenSSL command line
 
@@ -17,7 +17,7 @@ Each table or list names its standing. The sources are abbreviated:
 | `[run]`    | checked: command run on ga42 with `OpenSSL 3.5.10 1 Dec 2026`, shown in the file |
 | `[man]`    | checked: OpenSSL 3.5.10 manual pages installed on ga42 (`/usr/share/man`)        |
 | `[cio]`    | checked: `https://crates.io/api/v1/crates/<name>` and `/<version>/dependencies`  |
-| `[up]`     | checked: upstream document read on 2026-12-12; URL given beside the fact         |
+| `[up]`     | checked: upstream document read on 2026-12-12 or 2026-12-13; URL given beside it |
 | `[2nd]`    | secondary: a source that is not upstream; URL given                              |
 | `[memory]` | not verified                                                                     |
 
@@ -29,6 +29,13 @@ Standing `[cio]` for every cell except "Audit", which is `[up]` (section 1.4). "
 whether the latest version carries a pre-release tag; none does. A `0.x` number is the
 maintainers' own signal that the API is not yet declared stable.
 
+Re-checked on 2026-12-13 `[cio]` (`max_stable_version`, `rust_version`, licence) for
+`ed25519-dalek`, `x25519-dalek`, `curve25519-dalek`, `ml-dsa`, `slh-dsa`, `ml-kem`,
+`x-wing`, `hpke`, `chacha20poly1305`, `poly1305`, `hkdf`, `sha2`, `sha3`, `getrandom`,
+`zeroize`, `base64ct`. Only `ml-kem` (0.3.7 to 0.3.8) and `hpke` (0.15.2 to 0.15.3)
+changed; `poly1305` is new to the table. Every one of these 16 versions is the version
+named in `rust-crates-safety-audit.md`, "Identities". Other rows are as of 2026-12-12.
+
 | Crate              | Latest | Released   | Line                                 | Licence           | MSRV | Audit      |
 | ------------------ | ------ | ---------- | ------------------------------------ | ----------------- | ---- | ---------- |
 | `ed25519-dalek`    | 3.0.0  | 2026-07-06 | stable 3.x                           | BSD-3-Clause      | 1.85 | see 1.4    |
@@ -36,10 +43,11 @@ maintainers' own signal that the API is not yet declared stable.
 | `curve25519-dalek` | 5.1.0  | 2026-11-29 | stable 5.x (dependency of the two)   | BSD-3-Clause      | 1.85 | see 1.4    |
 | `ml-dsa`           | 0.1.3  | 2026-12-09 | 0.1.x; first non-rc 0.1.0 2026-05-17 | Apache-2.0 OR MIT | 1.87 | none       |
 | `slh-dsa`          | 0.2.0  | 2026-12-03 | 0.2.x; first non-rc 0.2.0 2026-12-03 | Apache-2.0 OR MIT | 1.87 | none       |
-| `ml-kem`           | 0.3.7  | 2026-12-09 | 0.3.x; first non-rc 0.3.0 2026-04-28 | Apache-2.0 OR MIT | 1.87 | none       |
+| `ml-kem`           | 0.3.8  | 2026-12-12 | 0.3.x; first non-rc 0.3.0 2026-04-28 | Apache-2.0 OR MIT | 1.89 | none       |
 | `x-wing`           | 0.1.1  | 2026-10-01 | 0.1.x; first non-rc 0.1.0 2026-07-09 | Apache-2.0 OR MIT | 1.85 | none       |
-| `hpke`             | 0.15.2 | 2026-11-26 | 0.15.x                               | MIT/Apache-2.0    | 1.87 | review 0.8 |
+| `hpke`             | 0.15.3 | 2026-12-13 | 0.15.x                               | MIT/Apache-2.0    | 1.87 | review 0.8 |
 | `chacha20poly1305` | 0.11.0 | 2026-06-28 | 0.11.x; previous 0.10.1 2022-08-10   | Apache-2.0 OR MIT | 1.85 | NCC 2020   |
+| `poly1305`         | 0.9.1  | 2026-07-08 | 0.9.x (dependency of the AEAD)       | Apache-2.0 OR MIT | 1.85 | NCC 2020   |
 | `hkdf`             | 0.13.0 | 2026-03-30 | 0.13.x                               | MIT OR Apache-2.0 | 1.85 | none found |
 | `sha2`             | 0.11.3 | 2026-11-30 | 0.11.x                               | MIT OR Apache-2.0 | 1.88 | none found |
 | `sha3`             | 0.12.0 | 2026-05-15 | 0.12.x                               | MIT OR Apache-2.0 | 1.85 | none found |
@@ -61,11 +69,26 @@ Release history `[cio]`, newest first, non-yanked versions only:
   (2026-05-17), then `0.1.0-rc.11` down to rc.0.
 - `slh-dsa`: 0.2.0 (2026-12-03), `0.2.0-rc.5` (2026-04-28) down to rc.0 (2025-09-13),
   0.0.3 (2025-04-10), 0.1.0 (2024-08-18).
-- `ml-kem`: 0.3.7 (2026-12-09), 0.3.6 and 0.3.5 (2026-12-08), 0.3.4 (2026-10-31), 0.3.3
-  (2026-10-17), 0.3.2 (2026-05-10), 0.3.0 (2026-04-28).
+- `ml-kem`: 0.3.8 (2026-12-12), 0.3.7 (2026-12-09), 0.3.6 and 0.3.5 (2026-12-08), 0.3.4
+  (2026-10-31), 0.3.3 (2026-10-17), 0.3.2 (2026-05-10), 0.3.0 (2026-04-28).
 - `x-wing`: 0.1.1 (2026-10-01), 0.1.0 (2026-07-09), `0.1.0-rc.0` (2026-02-05).
-- `hpke`: 0.15.2 (2026-11-26), 0.15.1 (2026-10-28), 0.15.0 (2026-10-25), 0.14.1
-  (2026-09-06), 0.14.0 (2026-07-09), 0.13.0 (2025-02-19).
+- `hpke`: 0.15.3 (2026-12-13), 0.15.2 (2026-11-26), 0.15.1 (2026-10-28), 0.15.0
+  (2026-10-25), 0.14.1 (2026-09-06), 0.14.0 (2026-07-09), 0.13.0 (2025-02-19).
+- Release dates are crates.io publication dates (UTC). The `hpke` and `ml-kem`
+  changelogs date 0.15.3 and 0.3.8 both 2026-12-12. `[up]`
+
+What changed in the two new releases, standing `[up]` (`CHANGELOG.md` in the published
+archives `https://static.crates.io/crates/hpke/hpke-0.15.3.crate` and
+`https://static.crates.io/crates/ml-kem/ml-kem-0.3.8.crate`):
+
+- `hpke` 0.15.3: "Fixed panic when performing `setup_sender`/`setup_receiver` with
+  `ExportOnlyAead` and either SHAKE or TurboSHAKE KDFs." Nothing else. 0.15.2 added
+  `kem::XWingRejectNonContrib`.
+- `ml-kem` 0.3.8: AVX2 NTTs and NTT-domain products, selected at run time on x86 and
+  x86-64; NEON NTTs on little-endian AArch64; parallel Keccak states for matrix and
+  noise sampling; faster key import; "Raise the MSRV to Rust 1.89 for `keccak` v0.2.3".
+  Fixed: 12-bit ciphertext coefficients in custom parameter sets. No entry is marked
+  "Security".
 
 ### 1.2 Standards implemented by the post-quantum crates
 
@@ -81,7 +104,10 @@ Standing `[up]`: each crate's `README.md` and `CHANGELOG.md` at `HEAD` of
 
 ### 1.3 Feature flags
 
-Standing `[cio]`. Features in **bold** are in the crate's `default` set.
+Standing `[cio]`. Features in **bold** are in the crate's `default` set. Rows for
+`ed25519-dalek`, `ml-dsa`, `slh-dsa`, `ml-kem`, `x-wing`, `hpke`, `chacha20poly1305`,
+`poly1305`, `sha2`, `getrandom`, `zeroize` and `base64ct` were re-checked against the
+latest versions on 2026-12-13.
 
 | Crate              | Features                                                                                                                       |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -89,12 +115,14 @@ Standing `[cio]`. Features in **bold** are in the crate's `default` set.
 |                    | `legacy_compatibility`. No verify-only flag and no `std` flag.                                                                 |
 | `x25519-dalek`     | **`precomputed-tables`**, **`zeroize`**, `getrandom`, `static_secrets`, `reusable_secrets`, `serde`                            |
 | `ml-dsa`           | **`alloc`**, **`getrandom`**, **`pkcs8`**, `rand_core`, `zeroize`. `zeroize` is off by default.                                |
-| `slh-dsa`          | **`alloc`**, `zeroize`. `pkcs8` and `rand_core` are unconditional dependencies, not features.                                  |
+| `slh-dsa`          | **`alloc`**, `zeroize`; `default` also turns on `pkcs8/alloc`. `pkcs8` and `rand_core` are unconditional dependencies.         |
 | `ml-kem`           | **`alloc`**, `getrandom`, `pkcs8`, `pem`, `zeroize`, `hazmat`                                                                  |
 | `x-wing`           | `getrandom`, `zeroize`, `hazmat`; default set is empty                                                                         |
 | `hpke`             | **`getrandom`**, **`alloc`**, **`x25519`**, **`mlkem`** (pulls `ml-kem`, `x-wing`, `shake`), **`chacha`**, `aes`, `hkdfsha2`,  |
 |                    | `nistp`, `shake`, `kat`                                                                                                        |
-| `chacha20poly1305` | **`alloc`**, **`getrandom`**, `rand_core`, `zeroize`, `arrayvec`, `bytes`, `reduced-round`                                     |
+| `chacha20poly1305` | **`alloc`**, **`getrandom`**, `rand_core`, `zeroize`, `arrayvec`, `bytes`, `reduced-round`. `zeroize` forwards to              |
+|                    | `chacha20/zeroize` only; it does not turn on `poly1305`'s `zeroize`.                                                           |
+| `poly1305`         | no `[features]` table; `zeroize` exists as the implicit feature of the optional `zeroize` dependency (`Cargo.toml` of 0.9.1)   |
 | `hkdf`             | none                                                                                                                           |
 | `sha2`             | **`alloc`**, **`oid`**, `zeroize`                                                                                              |
 | `sha3`             | **`alloc`**, **`oid`**, `zeroize`                                                                                              |
@@ -108,13 +136,27 @@ Standing `[cio]`. Features in **bold** are in the crate's `default` set.
 | `base64ct`         | `alloc`, `std`; default set is empty                                                                                           |
 | `subtle`           | **`std`**, **`i128`**, `const-generics`, `core_hint_black_box`, `nightly`                                                      |
 
+Features `hpke` 0.15.3 turns on in its own dependencies `[cio]`: `chacha20poly1305`
+(`zeroize`), `ml-kem` (`zeroize`), `x-wing` (`hazmat`, `zeroize`), `x25519-dalek`
+(`static_secrets`, `zeroize`), `sha3`, `shake`, `turboshake` (`zeroize`), `zeroize`
+(`zeroize_derive`), `getrandom` (`sys_rng`). It turns on no `pkcs8` feature. Feature
+`x25519` pulls `hkdfsha2`, so the default set includes HKDF-SHA256.
+
+The `zeroize` features the safety audit's "Prerequisites", item 1, asks for exist in the
+latest versions `[cio]`: `ml-dsa` 0.1.3 `zeroize`, `slh-dsa` 0.2.0 `zeroize`, `sha2`
+0.11.3 `zeroize` (forwards to `digest/zeroize`), `poly1305` 0.9.1 `zeroize` (implicit).
+`ml-dsa` has `pkcs8` in its `default` set, so leaving it off needs
+`default-features = false`; `ed25519-dalek` and `ml-kem` have it off by default;
+`slh-dsa` cannot leave it off.
+
 ### 1.4 Pure Rust, dependencies, audits, advisories
 
 Pure Rust, standing `[cio]`: none of the crates in 1.1, and none of their direct
 dependencies listed below, declares a build dependency on `cc`, `cmake` or `bindgen`. The
 only build dependency found is `rustc_version` in `curve25519-dalek`. `getrandom` and
 `cpufeatures` call the operating system through `libc`. Whether a crate contains inline
-assembly or CPU intrinsics was not examined.
+assembly or CPU intrinsics was not examined, except that the `ml-kem` 0.3.8 changelog
+announces AVX2 and NEON code paths (1.1). `[up]`
 
 Direct non-optional dependencies of the latest versions, standing `[cio]` (`?` marks an
 optional dependency that matters here):
@@ -127,11 +169,13 @@ optional dependency that matters here):
 | `ml-dsa`           | `crypto-common`, `ctutils`, `hybrid-array`, `module-lattice`, `shake`, `signature`, `pkcs8`?, `zeroize`?  |
 | `slh-dsa`          | `const-oid`, `digest`, `hmac`, `hybrid-array`, `pkcs8`, `rand_core`, `sha2`, `shake`, `signature`,        |
 |                    | `typenum`, `zerocopy`, `zeroize`?                                                                         |
-| `ml-kem`           | `hybrid-array`, `kem`, `module-lattice`, `rand_core`, `sha3`, `shake`, `pkcs8`?, `zeroize`?               |
+| `ml-kem`           | `cpufeatures`, `hybrid-array`, `keccak` (`parallel`), `kem`, `module-lattice`, `rand_core`, `sha3`,       |
+|                    | `shake`, `pkcs8`?, `zeroize`? (0.3.8)                                                                     |
 | `x-wing`           | `kem`, `ml-kem`, `sha3`, `shake`, `x25519-dalek`, `zeroize`?                                              |
 | `hpke`             | `aead`, `hybrid-array`, `rand_core`, `subtle`, `zeroize`; optional per feature: `chacha20poly1305`,       |
 |                    | `x25519-dalek`, `curve25519-dalek`, `hkdf`, `sha2`, `ml-kem`, `x-wing`, `sha3`, `shake`, `turboshake`     |
 | `chacha20poly1305` | `aead`, `chacha20`, `cipher`, `poly1305`, `zeroize`?                                                      |
+| `poly1305`         | `cpufeatures`, `universal-hash`, `zeroize`?                                                               |
 | `hkdf`             | `hmac`                                                                                                    |
 | `sha2`             | `cfg-if`, `cpufeatures`, `digest`                                                                         |
 | `sha3`             | `digest`, `keccak`, `sponge-cursor`                                                                       |
@@ -191,6 +235,10 @@ advisories):
   0.3.5 (2026-12-08, timing on RV32I and Cortex-M3), `ml-kem` 0.3.3 (2026-10-17,
   "Eliminate secret-dependent CBD table lookups"), `ml-dsa` 0.1.3 (2026-12-09, timing on
   Cortex-M3), `ml-dsa` 0.1.2 (2026-10-31, "Fixed constant time issues").
+- OSV (`https://api.osv.dev/v1/querybatch`, 2026-12-13) returns no advisory for the
+  latest versions of `hpke`, `ml-kem`, `x-wing`, `ml-dsa`, `slh-dsa`, `ed25519-dalek`,
+  `x25519-dalek`, `curve25519-dalek`, `sha2`, `zeroize`, `getrandom`, `base64ct`,
+  `poly1305`, `chacha20poly1305`. `[up]`
 - No RustSec entry exists for `x25519-dalek`, `slh-dsa`, `ml-kem`, `x-wing`, `hpke`,
   `chacha20poly1305`, `hkdf`, `sha3`, `getrandom`, `zeroize`, `spki`, `pkcs8`, `der`,
   `base64ct`, `subtle`. `[up]`
@@ -688,12 +736,16 @@ https://www.rfc-editor.org/rfc/rfc10024.txt
 |            |                     | `DecapsulationKey` and `DecapsulationKeyRejectNonContrib`, differing on an      |          |
 |            |                     | all-zero X25519 secret: "Until the corresponding RFC is published, this crate   |          |
 |            |                     | supports both". Never audited.                                                  |          |
-| `hpke`     | 0.15.2, 2026-11-26  | RFC 9180 with X-Wing as a KEM, on by default (`x25519` + `mlkem` features):     | `[up]`   |
+| `hpke`     | 0.15.3, 2026-12-13  | RFC 9180 with X-Wing as a KEM, on by default (`x25519` + `mlkem` features):     | `[up]`   |
 |            |                     | "MLKEM768-X25519, aka X-Wing", KEM id `0x647a`; also ML-KEM-768 (`0x0041`),     |          |
 |            |                     | ML-KEM-1024 (`0x0042`), MLKEM768-P256, MLKEM1024-P384 (`nistp` + `mlkem`).      |          |
-|            |                     | Implements "draft-ietf-hpke-pq-04 ... draft-connolly-cfrg-xwing-kem-10". No     |          |
-|            |                     | Kyber draft KEM. No paid audit. Depends on `x-wing`, `ml-kem`,                  |          |
-|            |                     | `x25519-dalek`, `chacha20poly1305`, `hkdf`, `sha2` (1.4).                       |          |
+|            |                     | README: implements "draft-ietf-hpke-pq-04", "draft-connolly-cfrg-xwing-kem-10", |          |
+|            |                     | "draft-irtf-cfrg-concrete-hybrid-kems-03", "draft-irtf-cfrg-hybrid-kems-11";    |          |
+|            |                     | source comments in `src/kem/xwing.rs` cite `draft-ietf-hpke-pq-03`. Two X-Wing  |          |
+|            |                     | KEMs, both id `0x647a`: `kem::XWing` accepts an all-zero X25519 secret,         |          |
+|            |                     | `kem::XWingRejectNonContrib` refuses to decapsulate it. No Kyber draft KEM. No  |          |
+|            |                     | paid audit. Depends on `x-wing`, `ml-kem`, `x25519-dalek`, `chacha20poly1305`,  |          |
+|            |                     | `hkdf`, `sha2` (1.4). Interface below.                                          |          |
 | `hpke-rs`  | 0.8.2, 2026-12-09   | Features `draft-ietf-hpke-pq`, `draft-connolly-cfrg-hpke-mlkem`, `libcrux`,     | `[up]`   |
 |            |                     | `rustcrypto`; `hpke-rs-crypto` 0.8.1 lists KEMs `XWingDraft06`, `MlKem768`,     |          |
 |            |                     | `MlKem1024`, `MlKem768P256`, `MlKem1024P384`. Which backend provides which KEM  |          |
@@ -701,8 +753,41 @@ https://www.rfc-editor.org/rfc/rfc10024.txt
 
 Sources: https://raw.githubusercontent.com/RustCrypto/KEMs/refs/tags/x-wing/v0.1.1/x-wing/README.md,
 https://raw.githubusercontent.com/rozbb/rust-hpke/main/README.md,
+https://static.crates.io/crates/hpke/hpke-0.15.3.crate (`README.md`, `src/kem/xwing.rs`),
 https://crates.io/api/v1/crates/hpke-rs/0.8.2,
 https://docs.rs/hpke-rs-crypto/0.8.1/hpke_rs_crypto/types/enum.KemAlgorithm.html
+
+`hpke` 0.15.3 interface, standing `[up]` (https://docs.rs/hpke/0.15.3/hpke/, the item
+pages under it, and `src/kem/xwing.rs` in the published archive). Read, not run.
+
+| Need                       | Item in `hpke` 0.15.3                                                         |
+| -------------------------- | ----------------------------------------------------------------------------- |
+| KEM X-Wing                 | `kem::XWing` (features `mlkem` + `x25519`), `KEM_ID = 0x647a`                 |
+| KDF HKDF-SHA256            | `kdf::HkdfSha256` (feature `hkdfsha2`, pulled by `x25519`)                    |
+| AEAD ChaCha20-Poly1305     | `aead::ChaCha20Poly1305` (feature `chacha`)                                   |
+| Base mode                  | `OpModeS::Base`, `OpModeR::Base`; the post-quantum KEMs accept only `Base` or |
+|                            | `Psk`, and `setup_sender`/`setup_receiver` panic otherwise                    |
+| Single-shot seal           | `single_shot_seal<A, Kdf, Kem>(mode: &OpModeS<'_, Kem>, pk_recip:             |
+|                            | &Kem::PublicKey, info: &[u8], plaintext: &[u8], aad: &[u8]) ->                |
+|                            | Result<(Kem::EncappedKey, Vec<u8>), HpkeError>`; features `alloc` +           |
+|                            | `getrandom`; panics if `getrandom::SysRng` fails. Also `..._with_rng` and     |
+|                            | `single_shot_seal_inout_detached`                                             |
+| Single-shot open           | `single_shot_open<A, Kdf, Kem>(mode: &OpModeR<'_, Kem>, sk_recip:             |
+|                            | &Kem::PrivateKey, encapped_key: &Kem::EncappedKey, info: &[u8], ciphertext:   |
+|                            | &[u8], aad: &[u8]) -> Result<Vec<u8>, HpkeError>`; feature `alloc`            |
+| Sender context             | `setup_sender(mode, pk_recip, info) -> Result<(Kem::EncappedKey,              |
+|                            | AeadCtxS<A, Kdf, Kem>), HpkeError>` (feature `getrandom`);                    |
+|                            | `AeadCtxS::seal(&mut self, plaintext: &[u8], aad: &[u8]) ->                   |
+|                            | Result<Vec<u8>, HpkeError>` (feature `alloc`); `seal_inout_detached`          |
+| Receiver context           | `setup_receiver(mode, sk_recip, encapped_key, info) ->                        |
+|                            | Result<AeadCtxR<A, Kdf, Kem>, HpkeError>`; `AeadCtxR::open(&mut self,         |
+|                            | ciphertext: &[u8], aad: &[u8]) -> Result<Vec<u8>, HpkeError>`                 |
+| Exported secret            | `AeadCtxS::export` and `AeadCtxR::export(&self, info: &[u8], out_buf: &mut    |
+|                            | [u8]) -> Result<(), HpkeError>`                                               |
+| Key pairs                  | `Kem::gen_keypair()` (feature `getrandom`), `gen_keypair_with_rng`,           |
+|                            | `derive_keypair(ikm)`, `sk_to_pk(sk)`                                         |
+| Key and encapsulation size | `Serializable`/`Deserializable`: X-Wing `PrivateKey` 32 bytes (wraps          |
+|                            | `x_wing::DecapsulationKey`), `PublicKey` 1216, `EncappedKey` 1120             |
 
 HPKE drafts `[up]` (datatracker):
 
@@ -751,7 +836,8 @@ https://www.rfc-editor.org/rfc/rfc9909.txt,
 https://csrc.nist.gov/projects/post-quantum-cryptography/faqs (the FIPS 204 section 6
 question, last revised 2025-03-19).
 
-Defaults of each implementation:
+Defaults of each implementation. `ml-dsa` 0.1.3 and `slh-dsa` 0.2.0 are still the latest
+versions on 2026-12-13 `[cio]`, so the crate columns stand as read on 2026-12-12.
 
 | Property              | OpenSSL 3.5.10 `pkeyutl`             | `ml-dsa` 0.1.3                                   | `slh-dsa` 0.2.0                                    |
 | --------------------- | ------------------------------------ | ------------------------------------------------ | -------------------------------------------------- |
@@ -804,6 +890,13 @@ Defaults of each implementation:
   5.2 beyond their READMEs.
 - `x-wing` 0.1.1 says it matches draft 06; drafts 06 and 11 were not compared beyond the
   label and sizes.
+- The `hpke` 0.15.3 interface in 6.3 was read from docs.rs and the published source, not
+  compiled or run; that its X-Wing suite interoperates with another HPKE implementation
+  was not checked.
+- The `ml-kem` 0.3.8 AVX2 and NEON code (1.1) was not read; it is one day old.
+- Which X-Wing draft revision `hpke` 0.15.3 implements on the wire: its README names
+  draft 10, its source comments `draft-ietf-hpke-pq-03`, and `x-wing` 0.1.1 says draft
+  06; these were not compared.
 - `hpke-rs`: which backend implements which KEM, and whether a pure-Rust build offers
   X-Wing. No search was made for other pure-Rust HPKE crates.
 - rustls: raw public keys being TLS 1.3 only; an ML-DSA raw public key working end to

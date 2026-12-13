@@ -21,19 +21,19 @@ A slice adds only what it names. Later slices are not prepared for.
 
 ## Slices
 
-| #  | Slice                         | Done |
-|----|-------------------------------|------|
-| 0  | Skeleton and jobs             |      |
-| 1  | Shipped algorithms            |      |
-| 2  | Fleet log                     |      |
-| 3  | Connections                   |      |
-| 4  | Gossip and the key table      |      |
-| 5  | Requests, policy, the record  |      |
-| 6  | GnuPG key steps               |      |
-| 7  | Approval and asker keys       |      |
-| 8  | OpenSSH key steps             |      |
-| 9  | Streams                       |      |
-| 10 | Key management and the switch |      |
+| #  | Slice                         | Done    |
+|----|-------------------------------|---------|
+| 0  | Skeleton and jobs             | b1fcef9 |
+| 1  | Shipped algorithms            |         |
+| 2  | Fleet log                     |         |
+| 3  | Connections                   |         |
+| 4  | Gossip and the key table      |         |
+| 5  | Requests, policy, the record  |         |
+| 6  | GnuPG key steps               |         |
+| 7  | Approval and asker keys       |         |
+| 8  | OpenSSH key steps             |         |
+| 9  | Streams                       |         |
+| 10 | Key management and the switch |         |
 
 ### 0. Skeleton and jobs
 

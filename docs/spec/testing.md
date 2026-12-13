@@ -135,16 +135,18 @@ lives in this file once the first hardware run has been done.
 
 ## Tool versions
 
-Layers 4 to 6 run against the latest upstream release of GnuPG and of OpenSSH, built
-from the upstream source into one container image per tool version
+GnuPG and OpenSSH are not built from source. The owner's words: "don't build gnupg or
+openssh, that's ridiculous, just use a distribution's build or something." Layers 4 to 6
+run against a distribution's packaged GnuPG and OpenSSH, the newest release a
+distribution packages, installed into one container image per tool version
 (`tests/images/<tool>-<version>/Dockerfile`). The versions under test are listed here
-and updated when upstream releases:
+and updated when the packages move:
 
-| Tool    | Version under test                          |
-|---------|---------------------------------------------|
-| GnuPG   | the latest release named in `../vendor/gnupg.md`   |
-| OpenSSH | the latest release named in `../vendor/openssh.md` |
-| git     | the release in the image's base distribution |
+| Tool    | Version under test                                      |
+|---------|---------------------------------------------------------|
+| GnuPG   | the image's packaged release, named in `../vendor/gnupg.md`   |
+| OpenSSH | the image's packaged release, named in `../vendor/openssh.md` |
+| git     | the release in the image's base distribution            |
 
 The ignored tests take the tools from `PATH` inside the image. The versions installed on
 the owner's machines are not a target.
@@ -170,5 +172,5 @@ without the owner's word.
    script that makes them.
 2. The mesh suite runs the real handshake over in-memory pipes, so it needs no socket
    and is not an ignored test.
-3. Real tools are tested only at their latest upstream release, in containers built from
-   upstream source.
+3. Real tools are tested in containers holding a distribution's packaged build, at the
+   newest release a distribution packages.

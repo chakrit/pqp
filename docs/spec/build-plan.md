@@ -23,7 +23,7 @@ A slice adds only what it names. Later slices are not prepared for.
 
 | #  | Slice                         | Done    |
 |----|-------------------------------|---------|
-| 0  | Skeleton and jobs             | b1fcef9 |
+| 0  | Skeleton and jobs             | c9b8eb4 |
 | 1  | Shipped algorithms            |         |
 | 2  | Fleet log                     |         |
 | 3  | Connections                   |         |

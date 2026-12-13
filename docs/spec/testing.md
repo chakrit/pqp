@@ -166,9 +166,9 @@ Each job reports Cargo's compile time. The run time of `chakrit-pqp-test` after 
 build is measured in the first slice and written here as the budget; it is not raised
 without the owner's word.
 
-Budget, measured in slice 0 (run `pqp-s0-test-3`, 2026-12-13, 38 tests): the tests ran in
+Budget, measured in slice 0 (run `pqp-s0-test-5`, 2026-12-13, 17 tests): the tests ran in
 0.00 s after the build, as Cargo reports it, so the budget is 0.01 s, Cargo's reporting
-resolution. The build before it took 7.11 s; compile time is reported, not budgeted.
+resolution. The build before it took 8.19 s; compile time is reported, not budgeted.
 
 ## Decisions derived here
 

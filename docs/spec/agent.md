@@ -302,6 +302,12 @@ control socket does not answer (for commands that need `run`).
 
 `fleet.md` gives the workflow these serve.
 
+Without `--out`, `fleet new` writes `NNNNNN.toml` in the current directory, using the
+six-digit statement serial. `fleet payload` writes beside its input, replacing the
+input filename's extension with `.payload` or adding `.payload` if it has no extension.
+Both commands refuse to overwrite an existing output path, including one given with
+`--out`. `fleet payload` prints the signer list on standard output.
+
 ### Reports
 
 | Command                    | Shows                                                                     |
@@ -375,3 +381,5 @@ conversation. Nothing in `pqp-agent` changes for it.
    new program, not a change to `pqp-agent`.
 7. Inventory is polled every 5 seconds.
 8. `run` has no shutdown procedure.
+9. Fleet drafts default to the serial in the current directory, and payloads default to
+   a sibling file named after the draft. Both commands create a new file.

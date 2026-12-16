@@ -197,9 +197,8 @@ Procedure:
    checks the statement exactly as `fleet.md`, "Checking a statement", says, and appends
    it. Then:
    - Every statement was appended: the fetcher sends `done` with its new position.
-   - A statement is unreadable (`fleet.md`, "A statement this pqp cannot read"): the
-     fetcher holds it, fetches no more, and sends `done` with its unchanged position and
-     `held`.
+   - The fetcher stages the statement under `fleet.md`, "A statement this pqp cannot
+     read": it fetches no more and sends `done` with its unchanged position and `held`.
    - A statement is refused, or the server answers `absent`: the fetcher sends `leave`
      with `fetch-failed` and closes.
 5. **Diverged.** The fetcher asks `digest` for each serial below the mismatch, going

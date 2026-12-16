@@ -38,16 +38,16 @@ fleet/
   fork/           statements refused as forks, kept as evidence
     000002-<first 16 hex of digest>.toml
     000002-<first 16 hex of digest>.sigs
-  held/           a validly signed statement this pqp cannot read, at most one
+  held/           staging for one unreadable statement with a verified old-key majority
     000003.toml
     000003.sigs
 ```
 
 One unit of work appends a statement. It writes both files under temporary names in
 `fleet/`, renames the `.sigs` file into place, then renames the body into place. A
-statement is in the log when its body file exists. No other code writes in `fleet/`
-except the units that write `fork/` and `held/`. Nothing in `fleet/` is ever rewritten or
-deleted by pqp.
+statement is in the log when its body file exists. The log and `fork/` evidence are
+append-only. Only the units that append, stage, or record fork evidence write under
+`fleet/`. The staging lifecycle is under "A statement this pqp cannot read".
 
 ## The body
 
@@ -398,10 +398,10 @@ the anchor or more than half of the fleet key has vouched for its bytes.
 
 What a failure does:
 
-| Outcome              | Checks        | What the node does                                               |
-|----------------------|---------------|------------------------------------------------------------------|
-| Refused              | all but 6     | Discards the candidate, keeps its log as it was, writes the check's name and the source to its log output. A later copy of the same statement is checked afresh. |
-| Unreadable           | 6             | See "A statement this pqp cannot read"                           |
+| Outcome              | Checks                        | What the node does                                               |
+|----------------------|-------------------------------|------------------------------------------------------------------|
+| Refused              | all but 6, or 6 for statement 1 | Discards the candidate, keeps its log as it was, writes the check's name and the source to its log output. A later copy of the same statement is checked afresh. |
+| Held                 | 6 for serial 2 and up           | See "A statement this pqp cannot read"                           |
 
 A statement that passes is appended, and the state after it takes effect for every
 check that starts after the append. The node then tells its gossip peers its new
@@ -472,10 +472,12 @@ branch from the forked serial on, and start it; it fetches the surviving branch.
 
 ## A statement this pqp cannot read
 
-A statement that passed checks 1 to 5 and fails check 6 was signed by more than half of
-the fleet key and was written for a newer pqp. The node:
+A statement at serial 2 or later that passes checks 1 to 5 and fails check 6 is eligible for
+staging. The anchor allows pqp to parse statement 1, but statement 1 has no prior fleet
+key to satisfy the staging rule. An unreadable statement 1 is refused as `unreadable`.
+For an eligible statement, the node:
 
-1. Copies both files into `held/`, replacing nothing if that serial is already there.
+1. Stages both files in `held/`, keeping the existing pair if the slot is occupied.
 2. Stops performing: from then on it refuses every request it is asked to perform and
    every stream it is asked to serve, with the condition "this node needs a newer pqp"
    (`requests.md` gives the reason code).
@@ -484,8 +486,21 @@ the fleet key and was written for a newer pqp. The node:
    checked in full.
 
 Its position stays at the last statement it could read. It keeps asking, gossiping, and
-serving its log up to that position. When a newer pqp starts on the node, it checks the
-held statement like any other and, if it passes, appends it.
+serving its log up to that position. After validating the log at startup, or when the
+log reaches the staged serial, pqp reconciles the slot with the log:
+
+- If the log has the staged serial and body digest, clear the slot.
+- If the log has a different body at that serial, apply the fork rules before clearing
+  the slot.
+- Otherwise, check the staged pair under the same rules as a new arrival. Keep a pair
+  that still qualifies for staging, append a pair that passes before clearing the
+  slot, and report and clear a pair that is refused.
+
+An append or fork-evidence write that fails leaves the pair staged for retry. In
+`held/`, publish the signatures first and the body last, as in the log. Clear the body
+first and then the signatures. A leftover signatures file can be cleared on startup or
+before staging another pair. Only a complete staged pair can stop the node from
+performing.
 
 ## A new node
 
@@ -636,8 +651,9 @@ tool names; nodes with no allowed sign version; pinned keys with no allowed vers
    `fleet` field, not as a standing condition.
 10. Nodes whose logs have diverged do not converse. Ending a fork is the owner's manual
     act on each node; pqp has no command that removes a statement.
-11. An unreadable statement is kept in `held/`, is not passed on, and stops only
-    performing; the node still asks, gossips, and serves the log it can read.
+11. An unreadable statement can occupy `held/` only with a verified majority of the
+    prior fleet key. The staged pair stops performing while the node still asks,
+    gossips, and serves its log. The slot is cleared once the pair is resolved.
 12. A node checks its whole log from the anchor at every start.
 13. Limits: 4 MiB for a body, 64 KiB for a signatures file.
 14. A signature by a version the statement bans is never required. Before the body is

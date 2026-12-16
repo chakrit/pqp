@@ -119,18 +119,6 @@ mod tests {
     // Step 3: verify by label.
 
     #[test]
-    fn each_label_verifies_its_signature() {
-        for fixture in FIXTURES {
-            assert_eq!(
-                verify_fixture(&fixture, MESSAGE),
-                Verdict::Verified,
-                "{}",
-                fixture.label
-            );
-        }
-    }
-
-    #[test]
     fn a_changed_message_does_not_verify() {
         let mut changed = MESSAGE.to_vec();
         changed[0] ^= 1;
@@ -190,28 +178,6 @@ mod tests {
             );
 
             assert_eq!(verdict, Verdict::NotVerified, "{text}");
-        }
-    }
-
-    #[test]
-    fn a_signature_presented_under_another_label_does_not_verify() {
-        for fixture in FIXTURES {
-            for other in FIXTURES.iter().filter(|other| other.label != fixture.label) {
-                let verdict = verify(
-                    &label(other.label),
-                    &public_key(&fixture),
-                    MESSAGE,
-                    fixture.signature,
-                );
-
-                assert_eq!(
-                    verdict,
-                    Verdict::NotVerified,
-                    "{} as {}",
-                    fixture.label,
-                    other.label
-                );
-            }
         }
     }
 

@@ -21,8 +21,8 @@ pub enum Error {
     Seal,
     #[error("does not open")]
     DoesNotOpen,
-    #[error("node.key is not TOML of the node key's shape: {0}")]
-    Shape(Box<str>),
+    #[error("node.key is not TOML of the node key's shape")]
+    Shape,
     #[error("node.key: format is not 1")]
     Format,
     #[error("node.key: no [[sign]]")]
@@ -33,6 +33,8 @@ pub enum Error {
     UnknownLabel(Box<str>),
     #[error("node.key: the {} secret has the wrong length", .0.label())]
     SecretLength(SignAlgorithm),
+    #[error("node.key: the {} secret does not match its public key", .0.label())]
+    InconsistentSecret(SignAlgorithm),
     #[error("node.key: seal.algorithm is not x-wing")]
     SealAlgorithm,
     #[error("node.key: the seal secret has the wrong length")]

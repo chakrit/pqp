@@ -7,7 +7,7 @@ pub use file::SerializedNodeKey;
 use ed25519_dalek::{Signer as _, SigningKey as Ed25519Key};
 use getrandom::SysRng;
 use getrandom::rand_core::UnwrapErr;
-use ml_dsa::signature::{Keypair as _, RandomizedSigner as _};
+use ml_dsa::signature::{Keypair as _, RandomizedSigner as _, Verifier as _};
 use ml_dsa::{ExpandedSigningKey as MlDsaKey, MlDsa65, Seed as MlDsaSeed};
 use slh_dsa::{Sha2_128s, SigningKey as SlhDsaKey};
 use zeroize::Zeroizing;
@@ -23,8 +23,8 @@ pub struct NodeKey {
 
 impl NodeKey {
     /// Draws every secret from the system's random source ("Creating it"). Panics if that
-    /// source fails while making the `slh-dsa-sha2-128s` or the seal key: their crates'
-    /// key generation takes only an infallible generator.
+    /// source fails while making the `slh-dsa-sha2-128s` key: that crate's key generation
+    /// takes only an infallible generator.
     pub fn generate(algorithms: &[SignAlgorithm]) -> Result<Self, Error> {
         check_sign_algorithms(algorithms)?;
 
@@ -32,7 +32,7 @@ impl NodeKey {
             .iter()
             .map(|&algorithm| SignKey::generate(algorithm))
             .collect::<Result<Box<[_]>, _>>()?;
-        let seal = SealKey::generate();
+        let seal = SealKey::generate()?;
 
         Ok(Self { sign, seal })
     }
@@ -110,6 +110,13 @@ impl SignKey {
             }
             SignAlgorithm::SlhDsaSha2128s => {
                 let key = SlhDsaKey::<Sha2_128s>::try_from(secret).map_err(|_| wrong_length)?;
+                let challenge = b"pqp node key validation";
+                let signature = key
+                    .try_sign_with_rng(&mut SysRng, challenge)
+                    .map_err(|_| Error::Sign)?;
+                key.verifying_key()
+                    .verify(challenge, &signature)
+                    .map_err(|_| Error::InconsistentSecret(algorithm))?;
                 Secret::SlhDsaSha2128s(Box::new(key))
             }
         };

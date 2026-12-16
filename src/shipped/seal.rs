@@ -41,12 +41,15 @@ impl Opened {
 
 impl SealKey {
     /// The private key HPKE's key generation gives ("Creating it").
-    pub(super) fn generate() -> Self {
-        let (private, public) = XWing::gen_keypair();
-        Self {
+    pub(super) fn generate() -> Result<Self, Error> {
+        let mut entropy = Zeroizing::new([0u8; SECRET_LEN]);
+        getrandom::fill(entropy.as_mut_slice()).map_err(Error::Random)?;
+        let (private, public) = XWing::derive_keypair(entropy.as_slice());
+
+        Ok(Self {
             private,
             public: SealPublicKey(public),
-        }
+        })
     }
 
     /// From the 32-byte private key `node.key` stores; another length is refused.
@@ -134,7 +137,7 @@ mod tests {
 
     #[test]
     fn sealed_bytes_open_with_the_recipients_key() {
-        let recipient = SealKey::generate();
+        let recipient = SealKey::generate().expect("generate");
 
         let opened = recipient.open(INFO, ASSOCIATED_DATA, &sealed_to(&recipient));
 
@@ -143,7 +146,7 @@ mod tests {
 
     #[test]
     fn sealed_bytes_are_the_encapsulated_key_then_a_ciphertext_16_bytes_longer() {
-        let recipient = SealKey::generate();
+        let recipient = SealKey::generate().expect("generate");
 
         let sealed = sealed_to(&recipient);
 
@@ -152,8 +155,8 @@ mod tests {
 
     #[test]
     fn sealed_bytes_do_not_open_with_another_key() {
-        let recipient = SealKey::generate();
-        let other = SealKey::generate();
+        let recipient = SealKey::generate().expect("generate");
+        let other = SealKey::generate().expect("generate");
 
         let opened = other.open(INFO, ASSOCIATED_DATA, &sealed_to(&recipient));
 
@@ -162,7 +165,7 @@ mod tests {
 
     #[test]
     fn a_changed_byte_in_the_sealed_bytes_does_not_open() {
-        let recipient = SealKey::generate();
+        let recipient = SealKey::generate().expect("generate");
         let sealed = sealed_to(&recipient);
 
         for at in [0, 1119, 1120, sealed.len() - 1] {
@@ -177,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_changed_info_does_not_open() {
-        let recipient = SealKey::generate();
+        let recipient = SealKey::generate().expect("generate");
 
         let opened = recipient.open(b"pqp-v1 answeR", ASSOCIATED_DATA, &sealed_to(&recipient));
 
@@ -186,7 +189,7 @@ mod tests {
 
     #[test]
     fn changed_associated_data_does_not_open() {
-        let recipient = SealKey::generate();
+        let recipient = SealKey::generate().expect("generate");
 
         let opened = recipient.open(
             INFO,
@@ -201,7 +204,7 @@ mod tests {
 
     #[test]
     fn empty_plain_bytes_seal_to_1136_bytes_that_open() {
-        let recipient = SealKey::generate();
+        let recipient = SealKey::generate().expect("generate");
 
         let sealed = seal(recipient.public_key(), INFO, ASSOCIATED_DATA, b"").expect("seal");
         let opened = recipient.open(INFO, ASSOCIATED_DATA, &sealed);
@@ -212,7 +215,7 @@ mod tests {
 
     #[test]
     fn fewer_than_1136_bytes_do_not_open() {
-        let recipient = SealKey::generate();
+        let recipient = SealKey::generate().expect("generate");
         let sealed = seal(recipient.public_key(), INFO, ASSOCIATED_DATA, b"").expect("seal");
 
         for length in [1135, 1120, 0] {
@@ -224,7 +227,7 @@ mod tests {
 
     #[test]
     fn the_seal_secret_round_trips_through_32_bytes() {
-        let recipient = SealKey::generate();
+        let recipient = SealKey::generate().expect("generate");
         let sealed = sealed_to(&recipient);
 
         let secret = recipient.secret();

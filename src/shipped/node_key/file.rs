@@ -26,8 +26,7 @@ impl NodeKey {
     /// Reads `node.key`: serde reads the shape and refuses unknown fields, then this checks
     /// the format, the labels, the seal algorithm, and each secret's length.
     pub fn parse(text: &str) -> Result<Self, Error> {
-        let file: File =
-            toml::from_str(text).map_err(|error| Error::Shape(error.message().into()))?;
+        let file: File = toml::from_str(text).map_err(|_| Error::Shape)?;
         if file.format != FORMAT {
             return Err(Error::Format);
         }
@@ -160,23 +159,13 @@ mod tests {
         sign_entry("ml-dsa-65", &b64(&[1; 32]))
     }
 
-    fn slh_dsa_sha2_128s() -> String {
-        sign_entry("slh-dsa-sha2-128s", &b64(&[3; 64]))
-    }
-
     fn x_wing() -> String {
         seal_entry("x-wing", &b64(&[2; 32]))
     }
 
-    /// The example in "`node.key`", with all three sign labels.
+    /// The example in "`node.key`", with the default sign labels.
     fn example() -> String {
-        format!(
-            "format = 1\n\n{}{}{}{}",
-            ed25519(),
-            ml_dsa_65(),
-            slh_dsa_sha2_128s(),
-            x_wing()
-        )
+        format!("format = 1\n\n{}{}{}", ed25519(), ml_dsa_65(), x_wing())
     }
 
     #[test]
@@ -188,14 +177,7 @@ mod tests {
             .iter()
             .map(SignKey::algorithm)
             .collect();
-        assert_eq!(
-            algorithms,
-            [
-                SignAlgorithm::Ed25519,
-                SignAlgorithm::MlDsa65,
-                SignAlgorithm::SlhDsaSha2128s
-            ]
-        );
+        assert_eq!(algorithms, [SignAlgorithm::Ed25519, SignAlgorithm::MlDsa65]);
         // RFC 8032 section 7.1, TEST 1: the public key of this secret.
         assert_eq!(
             Base64::encode_string(&node_key.sign_keys()[0].public_key()),
@@ -224,11 +206,48 @@ mod tests {
         ];
 
         for text in texts {
-            assert!(
-                matches!(NodeKey::parse(&text), Err(Error::Shape(_))),
-                "{text}"
-            );
+            assert!(matches!(NodeKey::parse(&text), Err(Error::Shape)), "{text}");
         }
+    }
+
+    #[test]
+    fn malformed_node_key_diagnostics_do_not_reveal_secret_text() {
+        let secret_text = "secret-material-marker";
+        let text = format!(
+            "format = 1\n[[sign]]\nalgorithm = \"ed25519\"\nsecret = {secret_text}\n{}",
+            x_wing()
+        );
+
+        let error = NodeKey::parse(&text).err().expect("malformed TOML");
+
+        assert!(!error.to_string().contains(secret_text));
+    }
+
+    #[test]
+    fn parse_refuses_an_inconsistent_slh_dsa_secret() {
+        let stored = sign_entry("slh-dsa-sha2-128s", &b64(&[3; 64]));
+        let text = format!("format = 1\n{stored}{}", x_wing());
+
+        let parsed = NodeKey::parse(&text);
+
+        assert!(matches!(
+            parsed,
+            Err(Error::InconsistentSecret(SignAlgorithm::SlhDsaSha2128s))
+        ));
+    }
+
+    #[test]
+    fn parse_accepts_a_generated_slh_dsa_secret() {
+        let generated = NodeKey::generate(&[SignAlgorithm::SlhDsaSha2128s]).expect("generate");
+        let serialized = generated.serialize().expect("serialize");
+        let text = std::str::from_utf8(serialized.as_bytes()).expect("UTF-8");
+
+        let loaded = NodeKey::parse(text).expect("the generated key parses");
+
+        assert_eq!(
+            loaded.sign_keys()[0].public_key(),
+            generated.sign_keys()[0].public_key()
+        );
     }
 
     #[test]

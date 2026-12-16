@@ -269,6 +269,24 @@ request. Routing is a lookup in the advertisement table: the nodes that claim wh
 request needs, that policy permits, in a fixed order of preference. When no node
 qualifies the request fails at once with the reason.
 
+## Reference scenario: a secret store sealed by two operators
+
+Target behavior. A secret store runs on node X. An application runs alongside node Y.
+Two operators' phones are nodes Z1 and Z2. The store stays sealed until both operators
+provide their cryptographic responses.
+
+1. The application asks the fleet for a secret through node Y. pqp routes the request
+   to the store on node X.
+2. The sealed store sends an unseal request. Both operators receive an unseal
+   notification on their phones and can tap a button to unseal.
+3. Each phone sends its cryptographic unseal response back to the store. The store
+   uses both responses to derive the key that unseals the secret.
+4. The store sends the secret back to node Y over the protected pqp mesh. The
+   application receives and uses it.
+
+The application sees one request and one secret returned. The unseal requests, phone
+notifications, and key derivation are internal to the flow.
+
 ## The record
 
 A performer writes one entry per request it received and judged: the signed request with

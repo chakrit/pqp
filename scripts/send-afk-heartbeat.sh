@@ -35,10 +35,9 @@ expected_command=$(read_foreground_command) || {
     exit 1
 }
 readonly expected_command
-printf 'Heartbeat PID %s targets pane %s (%s). First send in %s seconds.\n' \
+printf 'Heartbeat PID %s targets pane %s (%s). Sends now and every %s seconds.\n' \
     "$$" "$pane" "$expected_command" "$interval"
 while :; do
-    sleep "$interval"
     current_command=$(read_foreground_command) || {
         printf 'Pane %s is unavailable.\n' "$pane" >&2
         exit 1
@@ -51,4 +50,5 @@ while :; do
     tmux set-buffer -b "$buffer" "$message" \; \
         paste-buffer -d -p -b "$buffer" -t "$pane" \; \
         send-keys -t "$pane" Enter
+    sleep "$interval"
 done

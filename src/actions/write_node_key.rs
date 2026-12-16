@@ -1,8 +1,10 @@
 //! Creates the node key file (`shipped-algorithms.md`, "`node.key`").
 
-use std::fs::OpenOptions;
+use std::fs::Permissions;
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::PermissionsExt;
+
+use tempfile::NamedTempFile;
 
 use super::Error;
 use crate::config::Context;
@@ -20,21 +22,25 @@ pub struct WriteNodeKey {
 impl WriteNodeKey {
     pub fn run(&self, context: &Context) -> Result<(), Error> {
         let path = context.node_key_path();
+        let io_error = |source| Error::Io {
+            path: path.clone(),
+            source,
+        };
 
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(MODE)
-            .open(&path)
+        let mut file = NamedTempFile::new_in(&context.state_directory).map_err(io_error)?;
+        file.as_file()
+            .set_permissions(Permissions::from_mode(MODE))
+            .map_err(io_error)?;
+        file.write_all(self.node_key.as_bytes()).map_err(io_error)?;
+        file.as_file().sync_all().map_err(io_error)?;
+
+        file.persist_noclobber(&path)
+            .map(|_| ())
+            .map_err(|error| error.error)
             .map_err(|source| match source.kind() {
                 ErrorKind::AlreadyExists => Error::NodeKeyExists(path.clone()),
-                _ => Error::Io {
-                    path: path.clone(),
-                    source,
-                },
-            })?;
-        file.write_all(self.node_key.as_bytes())
-            .map_err(|source| Error::Io { path, source })
+                _ => io_error(source),
+            })
     }
 }
 
@@ -43,7 +49,6 @@ mod tests {
     use super::*;
     use crate::shipped::{NodeKey, SignAlgorithm};
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     fn state_directory(temporary: &tempfile::TempDir) -> PathBuf {

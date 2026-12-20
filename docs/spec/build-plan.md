@@ -62,9 +62,19 @@ historical slice 1 result predates these checks.
   with image sha256:3e4e812e22fa892c65f33d01edb7e6801adffe598531b824e8a0d90a4f50d985.
   `pqp-1220-1a-s2build4` built all three Linux binaries in 2m58s. The linker
   ignored a deprecated optimization setting. These runs omitted tool versions.
-- [ ] **3 — peers.** Verify complete allowed signature sets for enrolled nodes.
+- [x] **3 — peers, 19792d3.** Verify complete allowed signature sets for enrolled nodes.
   Bound exchange work. Test catch-up across multiple connections, no service while
   suspended and fresh authentication after a position change.
+  Dagu `pqp-1220-1a-s3test2` compiled in 7m10s with Rust and Cargo 1.100.0.
+  All 95 unit tests (1.16 s), four mesh tests (4.65 s), five other integration
+  tests (0.00 s) and Clippy 0.1.100 passed. The reported test times total
+  5.81 s, 5.80 s above budget.
+  `pqp-1220-1a-s3contract2` compiled in 5m11s with Rust and Cargo 1.100.1.
+  Both OpenSSL 3.5.10 checks passed with image
+  sha256:3e4e812e22fa892c65f33d01edb7e6801adffe598531b824e8a0d90a4f50d985.
+  `pqp-1220-1a-s3build2` compiled all three Linux binaries in 6m09s with Rust
+  and Cargo 1.100.0 and cargo-zigbuild 0.22.1. The linker ignored a deprecated
+  optimization setting.
 - [ ] **4 — local and custody boundaries.** Separate control endpoints before
   exposing any mutations. Derive current signing versions from writer history.
   Test missing advertisements, unauthorized local access and recovery after restart.
@@ -144,6 +154,9 @@ Done when, in the mesh harness: two enrolled nodes open a conversation; a node t
 behind receives the missing statements before it is asked who it is; a node that is not
 enrolled gets the log and is then refused; a changed byte anywhere in the handshake
 fails it; a node enrolled under two algorithms connects after one is banned.
+
+The mesh checks passed at `19792d3`. The two-machine timing check in `link.md`
+remains open. The connection limits are unchanged.
 
 ### 4. Gossip and the key table
 

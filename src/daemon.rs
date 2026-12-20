@@ -10,7 +10,7 @@ use crate::{
     fleet::{self, Log},
     gossip::{self, Message, Position},
     key,
-    link::{Endpoint, Role},
+    link::{Caller, Endpoint, Incoming, Role},
     name::NodeName,
     shipped::{ActiveNodeKey, NodeKey},
 };
@@ -28,20 +28,22 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-struct Runtime {
-    context: Context,
-    writer: Writer,
+pub struct Runtime {
+    pub(crate) context: Context,
+    pub(crate) writer: Writer,
+    pub(crate) record: crate::record::Record,
     settings: Settings,
     slots: Slots,
-    engine: Fake,
+    pub(crate) engine: Fake,
     state: Mutex<State>,
 }
-struct State {
-    log: Arc<Log>,
-    active: Option<ActiveNodeKey>,
-    name: Option<NodeName>,
-    custody: key::Custody,
-    adverts: gossip::Table,
+pub(crate) struct State {
+    pub(crate) log: Arc<Log>,
+    pub(crate) active: Option<ActiveNodeKey>,
+    pub(crate) name: Option<NodeName>,
+    pub(crate) custody: key::Custody,
+    pub(crate) deliveries: BTreeMap<String, (OffsetDateTime, crate::shipped::Opened)>,
+    pub(crate) adverts: gossip::Table,
     last_issue: Instant,
     peers: BTreeMap<String, Option<String>>,
     diverged: BTreeMap<String, Position>,
@@ -73,6 +75,7 @@ impl State {
             active: None,
             name: None,
             custody: key::Custody::default(),
+            deliveries: BTreeMap::new(),
             adverts: gossip::Table::default(),
             last_issue: Instant::now(),
             peers: settings
@@ -86,10 +89,12 @@ impl State {
             warning: None,
         }
     }
-    fn refresh(&mut self) {
+    pub(crate) fn refresh(&mut self) {
+        self.deliveries
+            .retain(|_, (until, _)| *until >= OffsetDateTime::now_utc());
         self.adverts.refresh(&self.log, OffsetDateTime::now_utc())
     }
-    fn keys(&self) -> key::Table {
+    pub(crate) fn keys(&self) -> key::Table {
         key::Table::new(
             &self.log,
             self.adverts
@@ -125,6 +130,7 @@ impl State {
         Ok(())
     }
     fn activate(&mut self, rt: &Runtime, key: NodeKey) -> io::Result<()> {
+        self.deliveries.clear();
         self.outgoing.clear();
         self.active = None;
         self.name = None;
@@ -371,7 +377,43 @@ impl State {
 }
 
 impl Runtime {
-    fn state(&self) -> MutexGuard<'_, State> {
+    pub fn open(
+        context: &Context,
+        writer: Writer,
+        settings: Settings,
+        engine: Fake,
+    ) -> io::Result<Self> {
+        let local = load_key(context)?;
+        let mut log = Log::read(context).map_err(io::Error::other)?;
+        if log.digest().is_empty() {
+            return Err(io::Error::other(
+                "missing anchor: run fleet found or fleet join",
+            ));
+        }
+        log.reconcile(context, &writer).map_err(io::Error::other)?;
+        let record = crate::record::Record::recover(context, &writer, OffsetDateTime::now_utc())?;
+        let state = Mutex::new(State::new(log, &settings));
+        let rt = Self {
+            context: context.clone(),
+            writer,
+            record,
+            settings,
+            slots: Slots::default(),
+            engine,
+            state,
+        };
+        rt.state().activate(&rt, local)?;
+        Ok(rt)
+    }
+    pub fn writer(&self) -> &Writer {
+        &self.writer
+    }
+    pub fn submit(&self, body: &[u8], signatures: &[u8]) -> Result<(), fleet::Error> {
+        let mut state = self.state();
+        let serial = state.log.serial() + 1;
+        state.append(self, serial, body, signatures)
+    }
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().expect("state lock")
     }
     fn append(
@@ -412,11 +454,17 @@ impl Runtime {
             writer: &self.writer,
             log: &mut log,
         };
-        let result = endpoint.gossip_with(stream, role, None, &mut |snapshot, n, b, s| {
-            self.append(snapshot, n, b, s)
-        });
-        drop(slot);
-        let session = result.inspect_err(|e| {
+        let result = match role {
+            Role::Initiator => endpoint
+                .gossip_with(stream, role, None, &mut |snapshot, n, b, s| {
+                    self.append(snapshot, n, b, s)
+                })
+                .map(Incoming::Gossip),
+            Role::Responder => endpoint.accept_with(stream, &mut |snapshot, n, b, s| {
+                self.append(snapshot, n, b, s)
+            }),
+        };
+        let incoming = result.inspect_err(|e| {
             if let Some(p) = e
                 .get_ref()
                 .and_then(|e| e.downcast_ref::<crate::link::Divergence>())
@@ -426,6 +474,43 @@ impl Runtime {
                     .insert(peer.unwrap_or(&address).to_owned(), p.0.clone());
             }
         })?;
+        let session = match incoming {
+            Incoming::Gossip(session) => session,
+            Incoming::Request(mut session, raw) => {
+                if !session.current(&self.state().log) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                let from = session.peer.clone();
+                let response = session.while_waiting(|| {
+                    self.execute(from.as_str(), &raw, OffsetDateTime::now_utc, |_| {
+                        crate::perform::Execution::Timeout
+                    })
+                })?;
+                let current = self.state().log.clone();
+                let sent = session.reply(&current, &response.reply);
+                if let Some((receiver, envelope, reply)) = response.delivery {
+                    let result = self.deliver(&receiver, &envelope, &reply);
+                    if let Err(error) = result {
+                        diagnostic("warn", format!("delivery to {receiver} failed: {error}"))
+                    }
+                }
+                return sent;
+            }
+            Incoming::Deliver(session, envelope, reply) => {
+                let current = {
+                    let mut state = self.state();
+                    if !session.current(&state.log) {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                    state
+                        .receive(session.peer.as_str(), &envelope, &reply)
+                        .map_err(io::Error::other)?;
+                    state.log.clone()
+                };
+                return session.delivered(&current);
+            }
+        };
+        drop(slot);
         let (tx, rx) = mpsc::sync_channel(64);
         let (id, initial) = {
             let mut state = self.state();
@@ -511,6 +596,63 @@ impl Runtime {
         })
     }
 
+    pub(crate) fn connect(&self, name: &NodeName) -> io::Result<(Caller<TcpStream>, Slot)> {
+        let addresses = {
+            let mut state = self.state();
+            state.refresh();
+            state
+                .adverts
+                .adverts()
+                .find(|a| a.node == name.as_str())
+                .map(|a| a.addresses.clone())
+                .ok_or(io::ErrorKind::NotConnected)?
+        };
+        for address in addresses {
+            let dial = DialNode {
+                address: &address,
+                slots: &self.slots,
+                purpose: Purpose::Ordinary,
+            };
+            let Ok((stream, slot)) = dial.run(&self.context) else {
+                continue;
+            };
+            let mut log = self.state().log.as_ref().clone();
+            let mut endpoint = Endpoint {
+                context: &self.context,
+                writer: &self.writer,
+                log: &mut log,
+            };
+            if let Ok(session) = endpoint.connect_with(stream, name, &mut |s, n, b, sigs| {
+                self.append(s, n, b, sigs)
+            }) {
+                return Ok((session, slot));
+            }
+        }
+        Err(io::ErrorKind::NotConnected.into())
+    }
+
+    fn deliver(
+        &self,
+        receiver: &str,
+        env: &crate::request::Envelope,
+        reply: &crate::request::Reply,
+    ) -> io::Result<()> {
+        let name = NodeName::parse(receiver).map_err(io::Error::other)?;
+        let request = env.decode().map_err(io::Error::other)?;
+        if self.state().name.as_ref() == Some(&name) {
+            return self
+                .state()
+                .receive(receiver, env, reply)
+                .map_err(io::Error::other);
+        }
+        let (session, _slot) = self.connect(&name)?;
+        let log = self.state().log.clone();
+        if !request.fleet.current(&log) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        session.deliver(&log, env, reply)
+    }
+
     fn hint(&self, addresses: &[String]) {
         for address in addresses {
             let dial = DialNode {
@@ -571,24 +713,7 @@ pub fn run(context: &Context) -> io::Result<()> {
         .run(context)
         .map_err(io::Error::other)?;
     let settings = Settings::load()?;
-    let local = load_key(context)?;
-    let mut log = Log::read(context).map_err(io::Error::other)?;
-    if log.digest().is_empty() {
-        return Err(io::Error::other(
-            "missing anchor: run fleet found or fleet join",
-        ));
-    }
-    log.reconcile(context, &writer).map_err(io::Error::other)?;
-    let state = Mutex::new(State::new(log, &settings));
-    let rt = Arc::new(Runtime {
-        context: context.clone(),
-        writer,
-        settings,
-        slots: Slots::default(),
-        engine: Fake::default(),
-        state,
-    });
-    rt.state().activate(&rt, local)?;
+    let rt = Arc::new(Runtime::open(context, writer, settings, Fake::default())?);
     let admin = BindLocalSocket {
         endpoint: control::Endpoint::Admin,
     }

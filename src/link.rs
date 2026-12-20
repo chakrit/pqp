@@ -7,11 +7,15 @@ use crate::{
     fleet::{self, Log},
     gossip::{Message, Position},
     name::NodeName,
+    request::{Envelope, Reason, Reply},
     shipped::NodeKey,
     signed::{self, Kind, MeshSignature},
 };
+use base64ct::{Base64, Encoding};
 pub(crate) use exchange::Divergence;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::value::RawValue;
+use std::io::ErrorKind;
 use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 const EARLY_FRAME_MAX: usize = 65_536;
@@ -19,10 +23,17 @@ pub(crate) const JSON_FRAME_MAX: usize = 8_388_608;
 const IDENTITY_LIMIT: Duration = Duration::from_secs(5);
 const OPEN_LIMIT: Duration = Duration::from_secs(2);
 const IDLE_LIMIT: Duration = Duration::from_secs(15);
+const ALIVE_EVERY: Duration = Duration::from_secs(5);
 
 type Append<'a> = dyn FnMut(&mut Log, u64, &[u8], &[u8]) -> Result<(), fleet::Error> + 'a;
 
 pub trait Wire: Read + Write {
+    fn writer(&self) -> io::Result<Option<Self>>
+    where
+        Self: Sized,
+    {
+        Ok(None)
+    }
     fn deadline(&mut self, at: Instant) -> io::Result<()>;
     fn read_deadline(&mut self, at: Instant) -> io::Result<()> {
         self.deadline(at)
@@ -204,6 +215,15 @@ impl<W: Wire> Sender<W> {
 }
 
 impl<W: Wire> Session<W> {
+    fn responder(self, start: Start) -> Responder<W> {
+        Responder {
+            channel: self.channel,
+            peer: self.peer,
+            position: self.position,
+            start,
+        }
+    }
+
     pub fn split(self, write_wire: W) -> (Reader<W>, Sender<W>) {
         let (read, write) = self.channel.0.split(write_wire);
         let reader = Reader {
@@ -242,7 +262,326 @@ pub struct Endpoint<'a> {
     pub writer: &'a Writer,
     pub log: &'a mut Log,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Wait {
+    Approval,
+    Engine,
+}
+
+pub enum Incoming<W> {
+    Gossip(Session<W>),
+    Request(Responder<W>, Vec<u8>),
+    Deliver(Responder<W>, Envelope, Reply),
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Start {
+    Alive,
+    Gossip,
+    Request,
+    Deliver,
+}
+
+#[derive(Deserialize)]
+struct Header {
+    #[serde(rename = "type")]
+    start: Start,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRequest {
+    #[serde(rename = "type")]
+    start: Start,
+    envelope: Box<RawValue>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Send<'a> {
+    Request {
+        envelope: &'a Envelope,
+    },
+    Deliver {
+        envelope: &'a Envelope,
+        #[serde(flatten)]
+        reply: &'a Reply,
+    },
+    Waiting {
+        #[serde(rename = "for")]
+        wait: Wait,
+        at: &'a str,
+    },
+    Reply(&'a Reply),
+    Delivered {},
+    Alive {},
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+enum Response {
+    Waiting {
+        #[serde(rename = "for")]
+        wait: Wait,
+        at: String,
+    },
+    Reply(Reply),
+    Delivered {},
+    Alive {},
+    Leave {
+        #[serde(rename = "why")]
+        _why: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delivery {
+    #[serde(rename = "type")]
+    start: Start,
+    envelope: Envelope,
+    outcome: String,
+    signatures: Vec<MeshSignature>,
+    answer: String,
+}
+
+pub struct Responder<W> {
+    pub peer: NodeName,
+    channel: Channel<W>,
+    position: Position,
+    start: Start,
+}
+
+pub struct Caller<W> {
+    session: Session<W>,
+    open_until: Instant,
+}
+
+fn request_bytes(frame: &[u8]) -> io::Result<Vec<u8>> {
+    // Preserve malformed envelopes for the rejection record, including duplicate fields.
+    let request: RawRequest = decode(frame)?;
+    if request.start != Start::Request {
+        return Err(invalid());
+    }
+    Ok(request.envelope.get().as_bytes().to_vec())
+}
+
+impl<W: Wire> Responder<W> {
+    pub fn while_waiting<T>(&mut self, action: impl FnOnce() -> io::Result<T>) -> io::Result<T>
+    where
+        W: std::marker::Send,
+    {
+        self.channel.0.while_waiting(None, |_| action())
+    }
+
+    pub fn current(&self, log: &Log) -> bool {
+        self.position.current(log)
+    }
+
+    fn send(&mut self, log: &Log, packet: Send<'_>) -> io::Result<()> {
+        if !self.current(log) {
+            self.channel.leave("moved");
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                Reason::StateChanged,
+            ));
+        }
+        self.channel.send(&packet, Instant::now() + IDLE_LIMIT)
+    }
+
+    pub fn reply(mut self, log: &Log, reply: &Reply) -> io::Result<()> {
+        if self.start != Start::Request {
+            return Err(invalid());
+        }
+        self.send(log, Send::Reply(reply))
+    }
+
+    pub fn delivered(mut self, log: &Log) -> io::Result<()> {
+        if self.start != Start::Deliver {
+            return Err(invalid());
+        }
+        self.send(log, Send::Delivered {})
+    }
+
+    pub fn waiting(&mut self, log: &Log, wait: Wait, at: &NodeName) -> io::Result<()> {
+        if self.start != Start::Request {
+            return Err(invalid());
+        }
+        self.send(
+            log,
+            Send::Waiting {
+                wait,
+                at: at.as_str(),
+            },
+        )
+    }
+
+    pub fn alive(&mut self, log: &Log) -> io::Result<()> {
+        self.send(log, Send::Alive {})
+    }
+}
+
+fn lost(error: io::Error) -> io::Error {
+    match error.kind() {
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => {
+            io::Error::new(ErrorKind::TimedOut, Reason::TimedOut)
+        }
+        ErrorKind::InvalidData => io::Error::new(ErrorKind::InvalidData, Reason::AnswerInvalid),
+        _ => io::Error::new(ErrorKind::UnexpectedEof, Reason::CutOff),
+    }
+}
+
+impl<W: Wire + std::marker::Send> Caller<W> {
+    fn start(&mut self, log: &Log, packet: Send<'_>, until: Instant) -> io::Result<()> {
+        if !self.session.current(log) {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                Reason::StateChanged,
+            ));
+        }
+        self.session
+            .channel
+            .send(&packet, until.min(self.open_until))
+            .map_err(lost)
+    }
+
+    fn response(
+        read: &mut dyn FnMut(Instant) -> io::Result<Vec<u8>>,
+        until: Instant,
+    ) -> io::Result<Response> {
+        let deadline = until.min(Instant::now() + IDLE_LIMIT);
+        match decode::<Response>(&read(deadline).map_err(lost)?).map_err(lost)? {
+            Response::Leave { .. } => Err(io::Error::new(ErrorKind::UnexpectedEof, Reason::CutOff)),
+            response => Ok(response),
+        }
+    }
+
+    /// Consumes the connection on the first attempt, even when the reply is lost.
+    pub fn request(
+        mut self,
+        log: &Log,
+        envelope: &Envelope,
+        until: Instant,
+        mut waiting: impl FnMut(Wait, &NodeName) -> io::Result<()>,
+    ) -> io::Result<Reply> {
+        let request = envelope
+            .decode()
+            .map_err(|reason| io::Error::new(ErrorKind::InvalidInput, reason))?;
+        if request.performer != self.session.peer.as_str() || !request.fleet.current(log) {
+            return Err(invalid());
+        }
+        self.start(log, Send::Request { envelope }, until)?;
+        self.session.channel.0.while_waiting(Some(until), |read| {
+            loop {
+                match Self::response(read, until)? {
+                    Response::Alive {} => continue,
+                    Response::Waiting { wait, at } => {
+                        let node = NodeName::parse(&at).map_err(|_| lost(invalid()))?;
+                        waiting(wait, &node)?;
+                    }
+                    Response::Reply(reply) => return Ok(reply),
+                    _ => return Err(lost(invalid())),
+                }
+            }
+        })
+    }
+
+    pub fn deliver(mut self, log: &Log, envelope: &Envelope, reply: &Reply) -> io::Result<()> {
+        let request = envelope
+            .decode()
+            .map_err(|reason| io::Error::new(ErrorKind::InvalidInput, reason))?;
+        if request.receiver != self.session.peer.as_str()
+            || reply.answer.is_none()
+            || !request.fleet.current(log)
+        {
+            return Err(invalid());
+        }
+        self.start(log, Send::Deliver { envelope, reply }, self.open_until)?;
+        self.session.channel.0.while_waiting(None, |read| {
+            loop {
+                match Self::response(read, Instant::now() + IDLE_LIMIT)? {
+                    Response::Alive {} => continue,
+                    Response::Delivered {} => return Ok(()),
+                    _ => return Err(lost(invalid())),
+                }
+            }
+        })
+    }
+}
+
 impl Endpoint<'_> {
+    fn authenticate<W: Wire>(
+        &mut self,
+        wire: W,
+        role: Role,
+        expected: Option<&NodeName>,
+        on_append: &mut Append<'_>,
+    ) -> io::Result<Session<W>> {
+        let mut channel = Channel(protected::Protected::handshake(wire, role)?);
+        exchange::exchange_with(&mut channel, role, self.log, on_append)?;
+        self.identified(channel, role, expected)
+    }
+
+    pub fn accept_with<W: Wire>(
+        &mut self,
+        wire: W,
+        on_append: &mut Append<'_>,
+    ) -> io::Result<Incoming<W>> {
+        let mut session = self.authenticate(wire, Role::Responder, None, on_append)?;
+        let until = Instant::now() + OPEN_LIMIT;
+        loop {
+            let frame = session.channel.0.receive(JSON_FRAME_MAX, until)?;
+            let Header { start } = decode(&frame)?;
+            match start {
+                Start::Alive | Start::Gossip => match decode::<Opening>(&frame)? {
+                    Opening::Alive {} => continue,
+                    Opening::Gossip {} => {
+                        session.channel.send(&Opening::Gossip {}, until)?;
+                        return Ok(Incoming::Gossip(session));
+                    }
+                    Opening::Identity { .. } => return Err(invalid()),
+                },
+                Start::Request => {
+                    return Ok(Incoming::Request(
+                        session.responder(start),
+                        request_bytes(&frame)?,
+                    ));
+                }
+                Start::Deliver => {
+                    let delivery: Delivery = decode(&frame)?;
+                    if delivery.start != Start::Deliver {
+                        return Err(invalid());
+                    }
+                    let reply = Reply {
+                        outcome: Base64::decode_vec(&delivery.outcome).map_err(|_| invalid())?,
+                        signatures: delivery.signatures,
+                        answer: Some(Base64::decode_vec(&delivery.answer).map_err(|_| invalid())?),
+                    };
+                    return Ok(Incoming::Deliver(
+                        session.responder(start),
+                        delivery.envelope,
+                        reply,
+                    ));
+                }
+            }
+        }
+    }
+
+    pub fn connect_with<W: Wire>(
+        &mut self,
+        wire: W,
+        expected: &NodeName,
+        on_append: &mut Append<'_>,
+    ) -> io::Result<Caller<W>> {
+        let session = self.authenticate(wire, Role::Initiator, Some(expected), on_append)?;
+        Ok(Caller {
+            session,
+            open_until: Instant::now() + OPEN_LIMIT,
+        })
+    }
     pub fn catch_up_with<W: Wire>(
         &mut self,
         wire: W,
@@ -292,7 +631,9 @@ impl Endpoint<'_> {
     ) -> io::Result<Session<W>> {
         let mut channel = Channel(protected::Protected::handshake(wire, role)?);
         exchange::exchange(&mut channel, role, self.log, self.context, self.writer)?;
-        self.open_gossip(channel, role, expected)
+        let mut session = self.identified(channel, role, expected)?;
+        session.open(role)?;
+        Ok(session)
     }
 
     pub fn gossip_with<W: Wire>(
@@ -302,12 +643,12 @@ impl Endpoint<'_> {
         expected: Option<&NodeName>,
         on_append: &mut Append<'_>,
     ) -> io::Result<Session<W>> {
-        let mut channel = Channel(protected::Protected::handshake(wire, role)?);
-        exchange::exchange_with(&mut channel, role, self.log, on_append)?;
-        self.open_gossip(channel, role, expected)
+        let mut session = self.authenticate(wire, role, expected, on_append)?;
+        session.open(role)?;
+        Ok(session)
     }
 
-    fn open_gossip<W: Wire>(
+    fn identified<W: Wire>(
         &self,
         mut channel: Channel<W>,
         role: Role,
@@ -322,12 +663,48 @@ impl Endpoint<'_> {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let peer = channel.identify(role, expected, self.log, self.context)?;
-        let mut session = Session {
+        Ok(Session {
             channel,
             peer,
             position: Position::of(self.log),
-        };
-        session.open(role)?;
-        Ok(session)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguish_deadline_from_disconnect_after_sending() {
+        for (kind, reason) in [
+            (ErrorKind::TimedOut, Reason::TimedOut),
+            (ErrorKind::WouldBlock, Reason::TimedOut),
+            (ErrorKind::UnexpectedEof, Reason::CutOff),
+            (ErrorKind::InvalidData, Reason::AnswerInvalid),
+        ] {
+            let failure = lost(kind.into());
+            assert_eq!(
+                failure
+                    .get_ref()
+                    .and_then(|error| error.downcast_ref::<Reason>()),
+                Some(&reason)
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_envelopes_reach_the_performer_as_received_for_rejection() {
+        let bytes = br#"J{"type":"request","envelope":{ "request": "?", "request" : "!" }}"#;
+        let original = br#"{ "request": "?", "request" : "!" }"#;
+        assert!(request_bytes(bytes).expect("pass envelope to performer") == original);
+        for invalid in [
+            br#"J{"type":"reply","envelope":{}}"#.as_slice(),
+            br#"J{"type":"request","extra":1,"envelope":{}}"#,
+            br#"J{"type":"request","envelope":{},"envelope":{}}"#,
+            br#"D{"type":"request","envelope":{}}"#,
+        ] {
+            assert!(request_bytes(invalid).is_err());
+        }
     }
 }

@@ -28,6 +28,8 @@ pub enum Error {
     InvalidHandle,
     #[error("run: {0}")]
     Run(io::Error),
+    #[error("record: {0}")]
+    Record(io::Error),
     #[error(transparent)]
     State(#[from] actions::Error),
     #[error(transparent)]
@@ -50,6 +52,10 @@ pub enum Error {
     SerialLimit,
     #[error("clock: cannot format the current time as an RFC 3339 timestamp")]
     Timestamp,
+}
+
+pub fn record(context: &Context, filter: crate::record::Filter<'_>) -> Result<String, Error> {
+    crate::record::report(context, filter).map_err(Error::Record)
 }
 
 pub fn init(context: &Context, name: &NodeName, sign: &[SignAlgorithm]) -> Result<String, Error> {

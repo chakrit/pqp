@@ -9,7 +9,7 @@ use hpke::kem::XWing;
 use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
 use sha2::{Digest, Sha256};
 
-use super::{JSON_FRAME_MAX, Role, Wire};
+use super::{ALIVE_EVERY, IDLE_LIMIT, JSON_FRAME_MAX, Role, Wire};
 
 const HELLO_LIMIT: Duration = Duration::from_secs(2);
 const HEADER: &[u8; 6] = b"pqp\n\x00\x01";
@@ -24,6 +24,8 @@ type Receiver = AeadCtxR<ChaCha20Poly1305, HkdfSha256, XWing>;
 
 pub(super) struct Protected<W> {
     wire: W,
+    last_write: Instant,
+    write_error: Option<io::Error>,
     sender: Sender,
     receiver: Receiver,
     transcript: [u8; 32],
@@ -74,6 +76,8 @@ impl<W: Wire> Protected<W> {
         check_time(until)?;
         Ok(Self {
             wire,
+            last_write: Instant::now(),
+            write_error: None,
             sender,
             receiver,
             transcript,
@@ -97,10 +101,70 @@ impl<W: Wire> Protected<W> {
         )
     }
     pub(super) fn send(&mut self, body: &[u8], until: Instant) -> io::Result<()> {
-        send(&mut self.wire, &mut self.sender, body, until)
+        if let Some(error) = self.write_error.take() {
+            return Err(error);
+        }
+        send(&mut self.wire, &mut self.sender, body, until)?;
+        self.last_write = Instant::now();
+        Ok(())
     }
     pub(super) fn receive(&mut self, max: usize, until: Instant) -> io::Result<Vec<u8>> {
         receive(&mut self.wire, &mut self.receiver, max, until)
+    }
+
+    /// Borrow the two directions separately so the writer cannot race a reply.
+    pub(super) fn while_waiting<T>(
+        &mut self,
+        until: Option<Instant>,
+        action: impl FnOnce(&mut dyn FnMut(Instant) -> io::Result<Vec<u8>>) -> io::Result<T>,
+    ) -> io::Result<T>
+    where
+        W: Send,
+    {
+        let writer = self.wire.writer()?;
+        let mut read =
+            |deadline| receive(&mut self.wire, &mut self.receiver, JSON_FRAME_MAX, deadline);
+        let Some(mut writer) = writer else {
+            return action(&mut read);
+        };
+        let sender = &mut self.sender;
+        let last = &mut self.last_write;
+        std::thread::scope(|scope| {
+            use std::sync::mpsc::{self, RecvTimeoutError};
+            let (stop, stopped) = mpsc::channel::<()>();
+            let worker = std::thread::Builder::new().spawn_scoped(scope, move || {
+                loop {
+                    let next = *last + ALIVE_EVERY;
+                    let wake = until.map_or(next, |end| end.min(next));
+                    if stopped.recv_timeout(wake.saturating_duration_since(Instant::now()))
+                        != Err(RecvTimeoutError::Timeout)
+                    {
+                        return Ok(());
+                    }
+                    let now = Instant::now();
+                    if until.is_some_and(|end| now >= end) {
+                        return Ok(());
+                    }
+                    let idle = now + IDLE_LIMIT;
+                    send(
+                        &mut writer,
+                        sender,
+                        br#"J{"type":"alive"}"#,
+                        until.map_or(idle, |end| end.min(idle)),
+                    )?;
+                    *last = Instant::now();
+                }
+            })?;
+            let result = action(&mut read);
+            drop(stop);
+            // Preserve completed work for delivery even if the asking node left.
+            // A failed frame prevents a further send on this connection.
+            self.write_error = worker
+                .join()
+                .map_err(|_| io::Error::other("keepalive writer stopped"))?
+                .err();
+            result
+        })
     }
 }
 pub(super) struct Reader<W> {
@@ -279,6 +343,7 @@ mod tests {
 
     #[derive(Default)]
     struct Script {
+        heartbeat: Option<std::sync::mpsc::Sender<Vec<u8>>>,
         reply: Option<Vec<u8>>,
         change: Option<usize>,
         input: Cursor<Vec<u8>>,
@@ -287,6 +352,13 @@ mod tests {
     }
 
     impl Wire for Script {
+        fn writer(&self) -> io::Result<Option<Self>> {
+            Ok(self.heartbeat.clone().map(|heartbeat| Self {
+                heartbeat: Some(heartbeat),
+                reply: Some(Vec::new()),
+                ..Self::default()
+            }))
+        }
         fn deadline(&mut self, at: Instant) -> io::Result<()> {
             self.until = Some(at);
             Ok(())
@@ -306,6 +378,10 @@ mod tests {
         }
 
         fn flush(&mut self) -> io::Result<()> {
+            if let Some(tx) = &self.heartbeat {
+                tx.send(std::mem::take(&mut self.output))
+                    .expect("heartbeat");
+            }
             Ok(())
         }
     }
@@ -356,6 +432,23 @@ mod tests {
 
     fn until() -> Instant {
         Instant::now() + Duration::from_secs(2)
+    }
+
+    #[test]
+    fn waiting_sends_a_due_heartbeat_without_consuming_the_reply() {
+        let (mut link, _) = connection();
+        let (tx, rx) = std::sync::mpsc::channel();
+        link.wire.heartbeat = Some(tx);
+        link.last_write = Instant::now() - super::super::ALIVE_EVERY;
+        link.while_waiting(Some(until()), |read| {
+            let frame = rx
+                .recv_timeout(Duration::from_secs(1))
+                .expect("heartbeat during wait");
+            assert_eq!(frame.len(), 4 + TAG_LEN + br#"J{"type":"alive"}"#.len());
+            assert_eq!(read(until())?, MESSAGE);
+            Ok(())
+        })
+        .expect("wait");
     }
 
     #[test]

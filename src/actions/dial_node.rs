@@ -75,6 +75,10 @@ fn resolve(address: &str, slot: Slot, until: Instant) -> io::Result<(Vec<SocketA
 }
 
 impl Wire for TcpStream {
+    fn writer(&self) -> io::Result<Option<Self>> {
+        self.try_clone().map(Some)
+    }
+
     fn read_deadline(&mut self, at: Instant) -> io::Result<()> {
         self.set_read_timeout(Some(remaining(at)?))
     }

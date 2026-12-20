@@ -5,11 +5,13 @@ use pqp::command::{self, Error, Position};
 use pqp::config::Context;
 use pqp::control::{self, Request, Table};
 use pqp::daemon;
-use pqp::name::{AlgorithmLabel, KeyName, NodeName, VersionId};
+use pqp::name::{AlgorithmLabel, KeyName, NodeName, RequestId, VersionId};
+use pqp::record::Filter;
 use pqp::shipped::SignAlgorithm;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// Manage a pqp node and its fleet.
 #[derive(Parser)]
@@ -19,6 +21,20 @@ enum Agent {
     Run,
     /// Show local status and warnings.
     Status,
+    /// Read the private record of requests performed by this node.
+    Record {
+        #[arg(long, value_name = "NAME", value_parser = KeyName::parse)]
+        key: Option<KeyName>,
+        #[arg(long, value_name = "NAME", value_parser = KeyName::parse)]
+        asker: Option<KeyName>,
+        #[arg(long, value_parser = ["done", "refused", "failed", "in progress", "interrupted"])]
+        status: Option<String>,
+        #[arg(long, value_name = "TIME", value_parser = timestamp)]
+        since: Option<OffsetDateTime>,
+        /// Show the full envelope, approvals and outcome for a request.
+        #[arg(long, conflicts_with_all = ["key","asker","status","since"], value_parser = RequestId::parse)]
+        id: Option<RequestId>,
+    },
     /// List advertised nodes.
     Nodes,
     /// List engines and the algorithms they support.
@@ -92,6 +108,10 @@ enum Fleet {
     Log,
 }
 
+fn timestamp(text: &str) -> Result<OffsetDateTime, time::error::Parse> {
+    OffsetDateTime::parse(text, &Rfc3339)
+}
+
 fn sign_algorithm(text: &str) -> Result<SignAlgorithm, &'static str> {
     let label = AlgorithmLabel::parse(text).map_err(|_| "invalid algorithm label")?;
     SignAlgorithm::from_label(&label).ok_or("unknown signing algorithm")
@@ -101,6 +121,24 @@ fn execute(agent: Agent) -> Result<String, Error> {
     let context = &Context::from_env()?;
     match agent {
         Agent::Run => daemon::run(context).map_err(Error::Run)?,
+        Agent::Record {
+            key,
+            asker,
+            status,
+            since,
+            id,
+        } => {
+            return command::record(
+                context,
+                Filter {
+                    key: key.as_ref().map(KeyName::as_str),
+                    asker: asker.as_ref().map(KeyName::as_str),
+                    status: status.as_deref(),
+                    since,
+                    id: id.as_ref().map(RequestId::as_str),
+                },
+            );
+        }
         Agent::Status | Agent::Fleet(Fleet::Status) => {
             return command::report(context, Request::Status);
         }

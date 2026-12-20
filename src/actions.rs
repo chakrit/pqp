@@ -3,6 +3,7 @@
 
 mod append_custody_event;
 mod append_fleet_statement;
+pub(crate) mod append_record_entry;
 mod bind_local_socket;
 mod clear_held_statement;
 mod dial_node;

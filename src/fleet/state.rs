@@ -303,6 +303,20 @@ impl State {
         !self.banned.contains("x25519") || !self.banned.contains("ml-kem-768")
     }
 
+    pub(super) fn seal(&self, name: &str) -> Option<&[u8]> {
+        Some(&self.nodes.get(&NodeName::parse(name).ok()?)?.seal)
+    }
+
+    pub(super) fn node_versions(&self, name: &str) -> Vec<(VersionId, bool)> {
+        NodeName::parse(name)
+            .ok()
+            .and_then(|n| self.nodes.get(&n))
+            .into_iter()
+            .flat_map(|node| node.sign.iter())
+            .map(|key| (key.id.clone(), self.allowed(key.algorithm.as_str())))
+            .collect()
+    }
+
     pub(super) fn local_name(&self, key: &ActiveNodeKey) -> Option<NodeName> {
         let seal = key.seal_key().public_key().to_bytes();
         self.nodes

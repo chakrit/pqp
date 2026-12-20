@@ -60,7 +60,7 @@ pub(crate) fn hash(bytes: &[u8]) -> String {
     result
 }
 
-fn digest(body: &[u8]) -> String {
+pub fn digest(body: &[u8]) -> String {
     format!("sha256:{}", hash(body))
 }
 
@@ -201,6 +201,18 @@ struct Verified {
 }
 
 impl Log {
+    pub fn policy(&self) -> &crate::policy::Policy {
+        &self.state.policy
+    }
+    pub fn node_versions(&self, name: &str) -> Vec<(VersionId, bool)> {
+        self.state.node_versions(name)
+    }
+    pub fn enrolled(&self, name: &str) -> bool {
+        self.state.seal(name).is_some()
+    }
+    pub fn receiver(&self, name: &str) -> Option<&[u8]> {
+        self.state.seal(name)
+    }
     #[cfg(test)]
     pub(crate) fn with_policy(policy: crate::policy::Policy) -> Self {
         let mut log = Self::default();

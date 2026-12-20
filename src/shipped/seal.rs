@@ -9,6 +9,7 @@ use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
 use zeroize::Zeroizing;
 
 use super::Error;
+use crate::fleet::valid_digest;
 
 type PrivateKey = <XWing as Kem>::PrivateKey;
 type PublicKey = <XWing as Kem>::PublicKey;
@@ -19,6 +20,7 @@ const ENCAPSULATED_KEY_LEN: usize = 1120;
 const SECRET_LEN: usize = 32;
 /// The ChaCha20-Poly1305 tag: the ciphertext is this much longer than the plain bytes.
 const TAG_LEN: usize = 16;
+const ANSWER_INFO: &[u8] = b"pqp-v1 answer";
 
 /// A node's X-Wing key pair. The private key wipes itself when dropped.
 pub struct SealKey {
@@ -30,6 +32,20 @@ pub struct SealKey {
 pub struct SealPublicKey(PublicKey);
 
 impl SealPublicKey {
+    /// Import only the receiver's public key from its verified enrollment.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        PublicKey::from_bytes(bytes)
+            .map(Self)
+            .map_err(|_| Error::Seal)
+    }
+
+    pub fn seal_answer(&self, request_digest: &str, plain: &[u8]) -> Result<Box<[u8]>, Error> {
+        if !valid_digest(request_digest) {
+            return Err(Error::Seal);
+        }
+        seal(self, ANSWER_INFO, request_digest.as_bytes(), plain)
+    }
+
     pub fn to_bytes(&self) -> Box<[u8]> {
         self.0.to_bytes().as_slice().into()
     }
@@ -46,6 +62,13 @@ impl Opened {
 }
 
 impl SealKey {
+    pub fn open_answer(&self, request_digest: &str, sealed: &[u8]) -> Result<Opened, Error> {
+        if !valid_digest(request_digest) {
+            return Err(Error::DoesNotOpen);
+        }
+        self.open(ANSWER_INFO, request_digest.as_bytes(), sealed)
+    }
+
     /// The private key HPKE's key generation gives ("Creating it").
     pub(super) fn generate() -> Result<Self, Error> {
         let mut entropy = Zeroizing::new([0u8; SECRET_LEN]);
@@ -139,6 +162,28 @@ mod tests {
 
     fn sealed_to(key: &SealKey) -> Box<[u8]> {
         seal(key.public_key(), INFO, ASSOCIATED_DATA, PLAIN).expect("seal")
+    }
+
+    #[test]
+    fn remote_enrollment_seals_answers_bound_to_the_request_digest() {
+        let receiver = SealKey::generate().expect("generate recipient");
+        let enrollment = receiver.public_key().to_bytes();
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let other = format!("sha256:{}", "b".repeat(64));
+
+        assert!(SealPublicKey::from_bytes(&enrollment[..1215]).is_err());
+        let imported = SealPublicKey::from_bytes(&enrollment).expect("import checked enrollment");
+        let sealed = imported.seal_answer(&digest, PLAIN).expect("seal answer");
+
+        let opened = receiver
+            .open(INFO, digest.as_bytes(), &sealed)
+            .expect("wire inputs");
+        assert!(opened.as_bytes() == PLAIN);
+        let answer = receiver.open_answer(&digest, &sealed).expect("open answer");
+        assert!(answer.as_bytes() == PLAIN);
+        assert!(receiver.open_answer(&other, &sealed).is_err());
+        assert!(imported.seal_answer("invalid", PLAIN).is_err());
+        assert!(receiver.open_answer("invalid", &sealed).is_err());
     }
 
     #[test]

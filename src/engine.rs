@@ -105,6 +105,18 @@ pub struct Fake {
 }
 
 impl Fake {
+    pub(crate) fn valid_step(
+        &self,
+        operation: crate::name::Operation,
+        handle: &[u8],
+        input: &[u8],
+    ) -> bool {
+        input
+            .strip_prefix(operation.label().as_bytes())
+            .and_then(|b| b.strip_prefix(&[0]))
+            == Some(handle)
+    }
+
     pub fn find(&self, kind: Kind, handle: &[u8]) -> Option<&Key> {
         self.keys
             .iter()

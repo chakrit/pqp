@@ -4,6 +4,14 @@
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::name::{Dialect, KeyName, NodeName, Operation};
+use crate::request::{Reason, Request};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Allowed,
+    Needed(Vec<String>),
+    Refused(Reason),
+}
 
 type Names = Box<[Box<str>]>;
 
@@ -83,7 +91,67 @@ pub enum Error {
     Approval,
 }
 
+fn approvals<'a>(
+    rules: impl Iterator<Item = &'a Names>,
+    approvers: &[String],
+    denied: Reason,
+) -> Verdict {
+    let mut needed = Vec::new();
+    for names in rules {
+        if names.is_empty()
+            || names
+                .iter()
+                .any(|name| approvers.iter().any(|key| key == name.as_ref()))
+        {
+            return Verdict::Allowed;
+        }
+        for name in names {
+            if !needed.iter().any(|key: &String| key == name.as_ref()) {
+                needed.push(name.to_string());
+            }
+        }
+    }
+    if needed.is_empty() {
+        Verdict::Refused(denied)
+    } else {
+        Verdict::Needed(needed)
+    }
+}
+
 impl Policy {
+    pub fn judge(&self, request: &Request, pinned: bool, approvers: &[String]) -> Verdict {
+        let asker = &request.asker;
+        let receiver = &request.receiver;
+        let performer = &request.performer;
+        if request.operation == Operation::Stream {
+            let matching = self.stream_rules(asker, receiver, performer, request.dialect);
+            return approvals(
+                matching.map(|entry| &entry.approval),
+                approvers,
+                Reason::StreamDenied,
+            );
+        }
+        let Some(key) = request.key.as_ref().map(|key| key.name.as_str()) else {
+            return Verdict::Refused(Reason::Malformed);
+        };
+        if !self.may_hold(key, performer, pinned)
+            || (!pinned
+                && matches!(
+                    request.operation,
+                    Operation::Sign | Operation::Generate | Operation::Rotate
+                )
+                && self.writer(key) != Some(performer.as_str()))
+        {
+            return Verdict::Refused(Reason::HolderNotPermitted);
+        }
+        let matching = self.key_rules(asker, receiver, performer, key, request.operation);
+        approvals(
+            matching.map(|entry| &entry.approval),
+            approvers,
+            Reason::PolicyDenied,
+        )
+    }
+
     pub(crate) fn writer(&self, key: &str) -> Option<&str> {
         self.custody
             .iter()
@@ -110,11 +178,22 @@ impl Policy {
         key: &str,
         operation: Operation,
     ) -> bool {
-        if operation == Operation::Approve && asker.strip_prefix("node/") != Some(receiver) {
-            return false;
-        }
-        self.rule.iter().any(|r| {
-            any_match(&r.askers, asker)
+        self.key_rules(asker, receiver, performer, key, operation)
+            .next()
+            .is_some()
+    }
+
+    fn key_rules<'a>(
+        &'a self,
+        asker: &'a str,
+        receiver: &'a str,
+        performer: &'a str,
+        key: &'a str,
+        operation: Operation,
+    ) -> impl Iterator<Item = &'a Rule> {
+        self.rule.iter().filter(move |r| {
+            (operation != Operation::Approve || asker.strip_prefix("node/") == Some(receiver))
+                && any_match(&r.askers, asker)
                 && any_match(&r.keys, key)
                 && r.operations.contains(&operation)
                 && (r.nodes.is_empty() || any_match(&r.nodes, performer))
@@ -129,13 +208,26 @@ impl Policy {
         performer: &str,
         dialect: Dialect,
     ) -> bool {
-        self.stream.iter().any(|r| {
+        self.stream_rules(asker, receiver, performer, dialect)
+            .next()
+            .is_some()
+    }
+
+    fn stream_rules<'a>(
+        &'a self,
+        asker: &'a str,
+        receiver: &'a str,
+        performer: &'a str,
+        dialect: Dialect,
+    ) -> impl Iterator<Item = &'a Stream> {
+        self.stream.iter().filter(move |r| {
             any_match(&r.askers, asker)
                 && r.dialects.contains(&dialect)
                 && any_match(&r.nodes, performer)
                 && destination(r.receivers.as_deref(), asker, receiver)
         })
     }
+
     pub fn validate(&self, nodes: &[&str], pins: &[&str]) -> Result<(), Error> {
         for entry in &self.custody {
             if !key_pattern(&entry.key)
@@ -465,9 +557,117 @@ fn intersects<T: PartialEq>(left: &[T], right: &[T]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{gossip::Position, request::Key};
+    use time::OffsetDateTime;
 
     fn policy(text: &str) -> Policy {
         toml::from_str(text).expect("readable policy")
+    }
+
+    fn signing_request() -> Request {
+        Request {
+            id: "0123456789abcdef0123456789abcdef".into(),
+            asker: "node/desk".into(),
+            key: Some(Key {
+                name: "release".into(),
+                version: Some("11111111111111111111111111111111".into()),
+            }),
+            operation: Operation::Sign,
+            dialect: Dialect::GpgAgent,
+            input: Vec::new(),
+            performer: "host".into(),
+            receiver: "desk".into(),
+            expires: OffsetDateTime::UNIX_EPOCH,
+            fleet: Position::default(),
+            description: String::new(),
+            parent: None,
+        }
+    }
+
+    #[test]
+    fn approval_alternatives_preserve_rule_order_and_never_mix_receivers() {
+        let rules = "[[custody]]
+            key='release'
+            nodes=['host','replica']
+            [[rule]]
+            askers=['node/*']
+            keys=['release']
+            operations=['sign']
+            approval=['first','second']
+            [[rule]]
+            askers=['node/desk']
+            keys=['rel*']
+            operations=['sign']
+            receivers=['desk']
+            approval=['second','third']
+            [[rule]]
+            askers=['*']
+            keys=['*']
+            operations=['sign']
+            receivers=['other']";
+        let grants = policy(rules);
+        let mut req = signing_request();
+        assert_eq!(
+            grants.judge(&req, false, &[]),
+            Verdict::Needed(vec!["first".into(), "second".into(), "third".into()])
+        );
+        assert_eq!(
+            grants.judge(&req, false, &["third".into()]),
+            Verdict::Allowed
+        );
+        req.receiver = "other".into();
+        assert_eq!(grants.judge(&req, false, &[]), Verdict::Allowed);
+        req.receiver = "unknown".into();
+        assert_eq!(
+            grants.judge(&req, false, &["first".into()]),
+            Verdict::Refused(Reason::PolicyDenied)
+        );
+        req.performer = "outsider".into();
+        assert_eq!(
+            grants.judge(&req, false, &[]),
+            Verdict::Refused(Reason::HolderNotPermitted)
+        );
+        req.performer = "replica".into();
+        req.receiver = "desk".into();
+        assert_eq!(
+            grants.judge(&req, false, &[]),
+            Verdict::Refused(Reason::HolderNotPermitted)
+        );
+        let waiver = policy(&format!(
+            "{rules}\n[[rule]]\naskers=['*']\nkeys=['*']\noperations=['sign']"
+        ));
+        assert_eq!(
+            waiver.judge(&signing_request(), false, &[]),
+            Verdict::Allowed
+        );
+    }
+
+    #[test]
+    fn stream_grants_do_not_authorize_key_steps() {
+        let grants = policy(
+            "[[stream]]\naskers=['node/*']\nnodes=['host']\ndialects=['gpg']\napproval=['owner']",
+        );
+        let mut req = signing_request();
+        assert_eq!(
+            grants.judge(&req, false, &[]),
+            Verdict::Refused(Reason::HolderNotPermitted)
+        );
+        req.key = None;
+        req.operation = Operation::Stream;
+        req.dialect = Dialect::Gpg;
+        assert_eq!(
+            grants.judge(&req, false, &[]),
+            Verdict::Needed(vec!["owner".into()])
+        );
+        assert_eq!(
+            grants.judge(&req, false, &["owner".into()]),
+            Verdict::Allowed
+        );
+        req.dialect = Dialect::Ssh;
+        assert_eq!(
+            grants.judge(&req, false, &["owner".into()]),
+            Verdict::Refused(Reason::StreamDenied)
+        );
     }
 
     #[test]

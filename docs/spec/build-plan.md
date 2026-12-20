@@ -26,7 +26,7 @@ A slice adds only what it names. Later slices are not prepared for.
 | 0  | Skeleton and jobs             | c9b8eb4 |
 | 1  | Shipped algorithms            | c7969a1 |
 | 1a | Key loading and test hygiene  | 439500b |
-| 2  | Fleet log                     |         |
+| 2  | Fleet log                     | 95c81c2 |
 | 3  | Connections                   |         |
 | 4  | Gossip and the key table      |         |
 | 5  | Requests, policy, the record  |         |
@@ -52,10 +52,16 @@ historical slice 1 result predates these checks.
   Unit tests took 0.69 s, 0.68 s over budget. Integration tests took 0.00 s.
   `pqp-1220-1a-contract` passed reverse OpenSSL verification for all three algorithms.
   `pqp-1220-1a-build` built all three Linux binaries.
-- [ ] **2 — authority and recovery.** Connect activation to the verified fleet log.
+- [x] **2 — authority and recovery, 95c81c2.** Connect activation to the verified fleet log.
   Implement writer and receiver validation, inherited grant reporting, exclusive
   state ownership and recovery from held statements and forks. Derive version IDs
   from handles. Test replacement identities and restart after a ban.
+  Dagu `pqp-1220-1a-s2test4` compiled in 7m53s. All 85 unit tests passed in
+  1.64 s (1.63 s over budget), five integration tests in 0.00 s. Clippy passed.
+  `pqp-1220-1a-s2contract4` compiled in 4m55s and passed both OpenSSL tests
+  with image sha256:3e4e812e22fa892c65f33d01edb7e6801adffe598531b824e8a0d90a4f50d985.
+  `pqp-1220-1a-s2build4` built all three Linux binaries in 2m58s. The linker
+  ignored a deprecated optimization setting. These runs omitted tool versions.
 - [ ] **3 — peers.** Verify complete allowed signature sets for enrolled nodes.
   Bound exchange work. Test catch-up across multiple connections, no service while
   suspended and fresh authentication after a position change.

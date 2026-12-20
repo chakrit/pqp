@@ -31,7 +31,7 @@ A slice adds only what it names. Later slices are not prepared for.
 | 4  | Gossip and the key table      | ca2a6d0 |
 | 5  | Requests, policy, the record  | a6eeb71 |
 | 6  | GnuPG key steps               | 4535562 |
-| 7  | Approval and asker keys       |         |
+| 7  | Approval and asker keys       | 2ae2ed9 |
 | 8  | OpenSSH key steps             |         |
 | 9  | Streams                       |         |
 | 10 | Key management and the switch |         |
@@ -111,8 +111,17 @@ historical slice 1 result predates these checks.
   Image sha256:be236926b8ffd6dba805b84e5d29045820585dd58fa0e0c10497ac30e103272a.
   `pqp-1220-1a-s6build3` built Linux binaries in 1m25s with Rust and Cargo
   1.100.0 and cargo-zigbuild 0.22.1. The linker ignored a deprecated setting.
-- [ ] **7 — consent.** Verify complete pinned signature sets. Exercise owner-only
+- [x] **7 — consent, 2ae2ed9.** Verify complete pinned signature sets. Exercise owner-only
   prompts, changed bytes, cancellation and revocation while waiting.
+  Dagu `pqp-1220-1a-s7test3` compiled in 5m34s with Rust and Cargo 1.100.0.
+  All 175 tests passed in 7.30 s (7.29 s over budget). Clippy 0.1.100 passed.
+  `pqp-1220-1a-s7contract3` compiled in 6m42s with Rust and Cargo 1.100.1.
+  All 17 contract tests passed with OpenSSL 3.5.10 and GnuPG 2.4.7 including
+  gpgv. A scripted terminal exercised denial, approval and an algorithm ban
+  during the prompt. Both OpenSSH and OpenPGP signatures verified across nodes.
+  Image sha256:9ea2d1e43e89ba2927781adfc261cd7a97a6ca4361e18bc440b096b30ead434f.
+  `pqp-1220-1a-s7build` built Linux binaries in 1m37s with Rust and Cargo
+  1.100.0 and cargo-zigbuild 0.22.1. The linker ignored a deprecated setting.
 - [ ] **8 — OpenSSH.** Enforce standing socket grants and per-session separation.
   Check framed aggregate sizes at the supported boundary.
 - [ ] **9 — streams.** Enforce isolated tool profiles, exact destinations and

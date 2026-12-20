@@ -29,7 +29,7 @@ A slice adds only what it names. Later slices are not prepared for.
 | 2  | Fleet log                     | 95c81c2 |
 | 3  | Connections                   | 19792d3 |
 | 4  | Gossip and the key table      | ca2a6d0 |
-| 5  | Requests, policy, the record  |         |
+| 5  | Requests, policy, the record  | a6eeb71 |
 | 6  | GnuPG key steps               |         |
 | 7  | Approval and asker keys       |         |
 | 8  | OpenSSH key steps             |         |
@@ -88,9 +88,18 @@ historical slice 1 result predates these checks.
   `pqp-1220-1a-s4build3` built the three Linux binaries in 5m19s with Rust and
   Cargo 1.100.0 and cargo-zigbuild 0.22.1. The linker ignored a deprecated
   optimization setting.
-- [ ] **5 — request lifetime.** Import a remote public seal key from enrollment.
+- [x] **5 — request lifetime, a6eeb71.** Import a remote public seal key from enrollment.
   Enforce receiver policy, atomic acceptance, dispatch and release checks. Test
   concurrent duplicates, lost replies, failed sync and unauthorized delivery.
+  Dagu `pqp-1220-1a-s5test4` compiled in 3m12s. All 130 unit and 15 integration
+  tests passed in 7.27 s (7.26 s over budget) with Rust and Cargo 1.100.0.
+  Clippy 0.1.100 passed. Before the last test-only additions,
+  `pqp-1220-1a-s5contract2` compiled in 4m32s and passed five contract tests with
+  Rust and Cargo 1.100.1 and OpenSSL 3.5.10 in image
+  sha256:3e4e812e22fa892c65f33d01edb7e6801adffe598531b824e8a0d90a4f50d985.
+  `pqp-1220-1a-s5build2` built the Linux binaries in 5m14s with Rust and
+  Cargo 1.100.0 and cargo-zigbuild 0.22.1. The linker ignored a deprecated
+  optimization setting.
 - [ ] **6 — GnuPG.** Bind each tool call to its live local session. Exercise
   missing and expired tokens and separation from the key-side home.
 - [ ] **7 — consent.** Verify complete pinned signature sets. Exercise owner-only

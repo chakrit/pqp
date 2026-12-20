@@ -177,13 +177,13 @@ impl Draft {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Log {
     anchor: String,
     state: State,
-    entries: Vec<Entry>,
+    entries: Vec<std::sync::Arc<Entry>>,
     held: Option<u64>,
-    fork: Option<u64>,
+    forks: BTreeSet<u64>,
     uncertain: bool,
 }
 
@@ -201,6 +201,74 @@ struct Verified {
 }
 
 impl Log {
+    #[cfg(test)]
+    pub(crate) fn with_policy(policy: crate::policy::Policy) -> Self {
+        let mut log = Self::default();
+        log.state.policy = policy;
+        log
+    }
+    pub fn writer(&self, key: &str) -> Option<&str> {
+        if self.pinned(key) {
+            None
+        } else {
+            self.state.policy.writer(key)
+        }
+    }
+    pub fn may_hold(&self, key: &str, node: &str) -> bool {
+        self.state.policy.may_hold(key, node, self.pinned(key))
+    }
+    pub fn pins(&self) -> Vec<crate::key::Pin<'_>> {
+        self.state.pins()
+    }
+    pub fn pinned(&self, key: &str) -> bool {
+        self.state.pinned(key)
+    }
+    pub fn allowed(&self, label: &str) -> bool {
+        self.state.allowed(label)
+    }
+    pub fn banned(&self, label: &str) -> bool {
+        self.state.banned(label)
+    }
+    pub fn algorithm(&self, kind: &str, tool: &str) -> Option<&str> {
+        self.state.algorithm(kind, tool)
+    }
+    pub fn permits(
+        &self,
+        asker: &str,
+        receiver: &str,
+        performer: &str,
+        key: &str,
+        operation: crate::name::Operation,
+    ) -> bool {
+        !self.suspended()
+            && self.may_hold(key, performer)
+            && self
+                .state
+                .policy
+                .permits(asker, receiver, performer, key, operation)
+    }
+    pub fn permits_stream(
+        &self,
+        asker: &str,
+        receiver: &str,
+        performer: &str,
+        dialect: crate::name::Dialect,
+    ) -> bool {
+        !self.suspended()
+            && self
+                .state
+                .policy
+                .permits_stream(asker, receiver, performer, dialect)
+    }
+    pub(crate) fn authorities(&self) -> Vec<serde_json::Value> {
+        self.state.authorities()
+    }
+    pub(crate) fn rows(&self) -> Result<Vec<serde_json::Value>, Error> {
+        self.entries
+            .iter()
+            .map(|entry| state::report(&entry.body, &entry.digest))
+            .collect()
+    }
     pub(crate) fn digest_at(&self, serial: u64) -> Option<&str> {
         if serial == 0 {
             return Some(&self.anchor);
@@ -261,7 +329,15 @@ impl Log {
     }
 
     pub fn suspended(&self) -> bool {
-        self.held.is_some() || self.fork.is_some() || self.uncertain
+        self.held.is_some() || !self.forks.is_empty() || self.uncertain
+    }
+
+    pub(crate) fn suspend_writer(&mut self) {
+        self.uncertain = true;
+    }
+
+    pub(crate) fn forks(&self) -> &BTreeSet<u64> {
+        &self.forks
     }
 
     pub fn activate(&self, key: NodeKey) -> Result<ActiveNodeKey, Error> {
@@ -345,13 +421,13 @@ impl Log {
     fn accept(&mut self, verified: Verified, body: Box<[u8]>, signatures: Box<[u8]>) {
         let change = verified.change;
         self.state = change.state;
-        self.entries.push(Entry {
+        self.entries.push(std::sync::Arc::new(Entry {
             digest: verified.digest,
             issued: change.issued,
             summary: change.summary,
             body,
             signatures,
-        });
+        }));
     }
 
     fn competing(&self, serial: u64, body: &[u8], signatures: &[u8]) -> Result<(), Error> {
@@ -364,14 +440,8 @@ impl Log {
         };
         for entry in self.entries.iter().take((serial - 1) as usize) {
             let change = prior.change(&entry.body)?;
-            prior.accept(
-                Verified {
-                    change,
-                    digest: entry.digest.clone(),
-                },
-                entry.body.clone(),
-                entry.signatures.clone(),
-            );
+            prior.state = change.state;
+            prior.entries.push(entry.clone());
         }
         if self.entries[serial as usize - 1].digest == digest(body) {
             return Err(Error::BadChange);
@@ -401,7 +471,7 @@ impl Log {
         }
         for pair in stored.forks {
             log.competing(pair.serial, &pair.body, &pair.signatures)?;
-            log.fork = Some(pair.serial);
+            log.forks.insert(pair.serial);
         }
         if let Some(pair) = stored.held {
             log.held = Some(pair.serial);
@@ -517,7 +587,7 @@ impl Log {
         signatures: &[u8],
     ) -> Result<(), Error> {
         self.competing(serial, body, signatures)?;
-        self.fork = Some(serial);
+        self.forks.insert(serial);
         HoldFleetStatement {
             writer,
             serial,

@@ -38,13 +38,33 @@ pub fn bytes(kind: Kind, payload: &[u8]) -> Box<[u8]> {
 }
 
 /// One signature over a pqp message by one version of a key.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(try_from = "EncodedSignature")]
 pub struct MeshSignature {
     pub key: KeyName,
     pub version: VersionId,
     pub form: SignatureForm,
     pub value: Box<[u8]>,
+}
+
+pub(crate) fn node_signatures(
+    active: &crate::shipped::ActiveNodeKey,
+    name: &crate::name::NodeName,
+    message: &[u8],
+) -> std::io::Result<Vec<MeshSignature>> {
+    let key = KeyName::parse(&format!("node/{}", name.as_str())).map_err(std::io::Error::other)?;
+    active
+        .sign_keys()
+        .iter()
+        .map(|signer| {
+            Ok(MeshSignature {
+                key: key.clone(),
+                version: crate::fleet::version(&signer.public_key()),
+                form: SignatureForm::Pqp,
+                value: signer.sign(message).map_err(std::io::Error::other)?,
+            })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]

@@ -84,48 +84,83 @@ impl<W: Wire> Protected<W> {
         self.transcript
     }
 
+    pub(super) fn split(self, wire: W) -> (Reader<W>, SenderHalf<W>) {
+        (
+            Reader {
+                wire: self.wire,
+                receiver: self.receiver,
+            },
+            SenderHalf {
+                wire,
+                sender: self.sender,
+            },
+        )
+    }
     pub(super) fn send(&mut self, body: &[u8], until: Instant) -> io::Result<()> {
-        if !(1..=JSON_FRAME_MAX).contains(&body.len()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid frame size",
-            ));
-        }
-        check_time(until)?;
-        let header = u32::try_from(body.len() + TAG_LEN)
-            .map_err(invalid)?
-            .to_be_bytes();
-        let ciphertext = self.sender.seal(body, &header).map_err(invalid)?;
-        let mut stream = Timed {
-            wire: &mut self.wire,
-            until,
-        };
-        stream.write_all(&header)?;
-        stream.write_all(&ciphertext)?;
-        stream.flush()?;
-        check_time(until)
+        send(&mut self.wire, &mut self.sender, body, until)
     }
-
     pub(super) fn receive(&mut self, max: usize, until: Instant) -> io::Result<Vec<u8>> {
-        let mut stream = Timed {
-            wire: &mut self.wire,
-            until,
-        };
-        let mut header = [0; 4];
-        stream.read_exact(&mut header)?;
-        let length = usize::try_from(u32::from_be_bytes(header)).map_err(invalid)?;
-        if !(TAG_LEN + 1..=max.min(JSON_FRAME_MAX) + TAG_LEN).contains(&length) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid protected frame size",
-            ));
-        }
-        let mut ciphertext = vec![0; length];
-        stream.read_exact(&mut ciphertext)?;
-        let body = self.receiver.open(&ciphertext, &header).map_err(invalid)?;
-        check_time(until)?;
-        Ok(body)
+        receive(&mut self.wire, &mut self.receiver, max, until)
     }
+}
+pub(super) struct Reader<W> {
+    wire: W,
+    receiver: Receiver,
+}
+pub(super) struct SenderHalf<W> {
+    wire: W,
+    sender: Sender,
+}
+impl<W: Wire> Reader<W> {
+    pub(super) fn receive(&mut self, max: usize, until: Instant) -> io::Result<Vec<u8>> {
+        receive(&mut self.wire, &mut self.receiver, max, until)
+    }
+}
+impl<W: Wire> SenderHalf<W> {
+    pub(super) fn send(&mut self, body: &[u8], until: Instant) -> io::Result<()> {
+        send(&mut self.wire, &mut self.sender, body, until)
+    }
+}
+fn send<W: Wire>(wire: &mut W, sender: &mut Sender, body: &[u8], until: Instant) -> io::Result<()> {
+    if !(1..=JSON_FRAME_MAX).contains(&body.len()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid frame size",
+        ));
+    }
+    check_time(until)?;
+    let header = u32::try_from(body.len() + TAG_LEN)
+        .map_err(invalid)?
+        .to_be_bytes();
+    let ciphertext = sender.seal(body, &header).map_err(invalid)?;
+    let mut stream = Timed { wire, until };
+    stream.write_all(&header)?;
+    stream.write_all(&ciphertext)?;
+    stream.flush()?;
+    check_time(until)
+}
+
+fn receive<W: Wire>(
+    wire: &mut W,
+    receiver: &mut Receiver,
+    max: usize,
+    until: Instant,
+) -> io::Result<Vec<u8>> {
+    let mut stream = Timed { wire, until };
+    let mut header = [0; 4];
+    stream.read_exact(&mut header)?;
+    let length = usize::try_from(u32::from_be_bytes(header)).map_err(invalid)?;
+    if !(TAG_LEN + 1..=max.min(JSON_FRAME_MAX) + TAG_LEN).contains(&length) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid protected frame size",
+        ));
+    }
+    let mut ciphertext = vec![0; length];
+    stream.read_exact(&mut ciphertext)?;
+    let body = receiver.open(&ciphertext, &header).map_err(invalid)?;
+    check_time(until)?;
+    Ok(body)
 }
 
 fn invalid<E: std::fmt::Display>(error: E) -> io::Error {
@@ -148,7 +183,8 @@ struct Timed<'a, W> {
 
 impl<W: Wire> Read for Timed<'_, W> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        self.prepare()?;
+        check_time(self.until)?;
+        self.wire.read_deadline(self.until)?;
         self.wire.read(bytes)
     }
 }
@@ -168,7 +204,7 @@ impl<W: Wire> Write for Timed<'_, W> {
 impl<W: Wire> Timed<'_, W> {
     fn prepare(&mut self) -> io::Result<()> {
         check_time(self.until)?;
-        self.wire.deadline(self.until)
+        self.wire.write_deadline(self.until)
     }
 
     fn send_hello(&mut self) -> io::Result<(Hello, PrivateKey)> {

@@ -100,7 +100,7 @@ impl Directory {
         Ok(names)
     }
 
-    fn open_file(&self, name: &str, flags: OFlags) -> Result<File, Error> {
+    pub(super) fn open_file(&self, name: &str, flags: OFlags) -> Result<File, Error> {
         let path = self.path.join(name);
         let flags = flags | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let fd = at(
@@ -130,7 +130,7 @@ impl Directory {
         Ok(file)
     }
 
-    fn sync(&self) -> Result<(), Error> {
+    pub(super) fn sync(&self) -> Result<(), Error> {
         at(&self.path, self.file.sync_all())
     }
 

@@ -131,8 +131,8 @@ pub(super) struct State {
     banned: BTreeSet<AlgorithmLabel>,
     authority: BTreeMap<AlgorithmLabel, Signer>,
     nodes: BTreeMap<NodeName, Enrollment>,
-    pins: BTreeMap<KeyName, BTreeMap<VersionId, PinVersion>>,
-    policy: Policy,
+    pins: BTreeMap<KeyName, Vec<PinVersion>>,
+    pub(super) policy: Policy,
 }
 
 pub(super) struct Change {
@@ -218,7 +218,7 @@ impl Body {
         Ok(())
     }
 
-    fn summary(&self) -> String {
+    fn changes(&self) -> Vec<String> {
         let mut changes = Vec::new();
         changes.extend(self.algorithm.iter().map(|a| format!("admit {}", a.label)));
         changes.extend(self.ban.iter().map(|a| format!("ban {a}")));
@@ -234,14 +234,24 @@ impl Body {
         if self.policy.is_some() {
             changes.push("policy".into());
         }
+        changes
+    }
+    fn summary(&self) -> String {
         format!(
             "{:06} {} {:?} {}",
             self.serial,
             self.issued,
             self.note,
-            changes.join(", ")
+            self.changes().join(", ")
         )
     }
+}
+
+pub(super) fn report(bytes: &[u8], digest: &str) -> Result<serde_json::Value, Error> {
+    let body = Body::read(bytes)?;
+    Ok(
+        serde_json::json!({"serial":body.serial,"issued":body.issued,"note":body.note,"digest":digest,"changes":body.changes()}),
+    )
 }
 
 fn unique<'a>(items: impl Iterator<Item = &'a str>) -> Result<(), Error> {
@@ -255,6 +265,40 @@ fn unique<'a>(items: impl Iterator<Item = &'a str>) -> Result<(), Error> {
 }
 
 impl State {
+    pub(super) fn pins(&self) -> Vec<crate::key::Pin<'_>> {
+        self.pins
+            .iter()
+            .flat_map(|(key, versions)| {
+                versions.iter().map(move |pin| crate::key::Pin {
+                    key: key.as_str(),
+                    algorithm: pin.algorithm.as_str(),
+                    form: pin.form,
+                    handle: &pin.handle,
+                    public: &pin.public,
+                })
+            })
+            .collect()
+    }
+    pub(super) fn pinned(&self, key: &str) -> bool {
+        self.pins.contains_key(key)
+    }
+    pub(super) fn banned(&self, label: &str) -> bool {
+        self.banned.contains(label)
+    }
+    pub(super) fn algorithm(&self, kind: &str, tool: &str) -> Option<&str> {
+        self.algorithms
+            .iter()
+            .filter(|(_, engines)| {
+                engines
+                    .get(kind)
+                    .is_some_and(|mapping| mapping.names.iter().any(|n| n.as_ref() == tool))
+            })
+            .min_by_key(|(label, _)| self.banned(label.as_str()))
+            .map(|(label, _)| label.as_str())
+    }
+    pub(super) fn authorities(&self) -> Vec<serde_json::Value> {
+        self.authority.values().map(|s|serde_json::json!({"version":s.id.as_str(),"algorithm":s.algorithm.as_str(),"allowed":self.allowed(s.algorithm.as_str())})).collect()
+    }
     pub(super) fn protected(&self) -> bool {
         !self.banned.contains("x25519") || !self.banned.contains("ml-kem-768")
     }
@@ -306,7 +350,7 @@ impl State {
             })
     }
 
-    fn allowed(&self, label: &str) -> bool {
+    pub(super) fn allowed(&self, label: &str) -> bool {
         self.algorithms.contains_key(label) && !self.banned.contains(label)
     }
 
@@ -436,7 +480,8 @@ impl State {
                 return Err(Error::BadChange);
             }
             unique(key.version.iter().map(|v| v.algorithm.as_ref()))?;
-            let mut versions = BTreeMap::new();
+            let mut versions = Vec::new();
+            let mut ids = BTreeSet::new();
             for entry in &key.version {
                 let handle = decode(&entry.handle)?;
                 let public = decode(&entry.public)?;
@@ -457,9 +502,10 @@ impl State {
                     public,
                     handle,
                 };
-                if versions.insert(version(&pin.handle), pin).is_some() {
+                if !ids.insert(version(&pin.handle)) {
                     return Err(Error::BadChange);
                 }
+                versions.push(pin);
             }
             self.pins.insert(
                 KeyName::parse(&key.name).map_err(|_| Error::BadField)?,

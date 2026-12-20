@@ -156,7 +156,8 @@ appear in `Cargo.lock`.
 | The shipped signature algorithms       | `ed25519-dalek`, `ml-dsa`, `slh-dsa`              |
 | Wiping secrets                         | `zeroize`                                         |
 | Scratch files and test sandboxes       | `tempfile`                                        |
-| Directory-relative state access and exclusive locking | `rustix`, features `fs`, `process` |
+| State directories, locking, Linux peer credentials | `rustix`, features `fs`, `process`, `net` |
+| macOS peer credentials (`getpeereid`)   | `nix`, features `socket`, `user` (macOS only)       |
 | Pseudo-terminals, raw mode, window size, signalling a tool (streams with a terminal) | `rustix`, features `pty`, `termios`, `process` |
 | Learning of window changes in `pqssh`  | `signal-hook`                                     |
 | Tests of the three programs            | `assert_cmd`, `predicates` (development only)     |

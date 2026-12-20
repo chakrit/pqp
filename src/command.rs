@@ -1,22 +1,33 @@
-//! File-based commands for pqp-agent (agent.md, "Commands").
+//! Commands for pqp-agent (agent.md, "Commands").
 
 use base64ct::{Base64, Encoding};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::actions::write_node_key::WriteNodeKey;
-use crate::actions::{self, MakeStateDirectories, Output, WriteAnchor, WriteStatementDraft};
+use crate::actions::{
+    self, MakeStateDirectories, Output, WriteAnchor, WriteNodeKey, WriteStatementDraft,
+};
 use crate::config::Context;
+use crate::control::{self, Request, Table};
+use crate::engine::Kind as Engine;
 use crate::fleet::{self, BODY_MAX, Log, SIGNATURES_MAX};
-use crate::name::{NodeName, VersionId};
+use crate::name::{KeyName, NodeName, VersionId};
 use crate::shipped::{self, NodeKey, SignAlgorithm};
 use crate::signed::{self, Kind};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(transparent)]
+    Control(#[from] control::Error),
+    #[error("invalid engine or key handle")]
+    InvalidHandle,
+    #[error("run: {0}")]
+    Run(io::Error),
     #[error(transparent)]
     State(#[from] actions::Error),
     #[error(transparent)]
@@ -213,9 +224,167 @@ fn read(path: &Path, limit: usize) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+pub fn submit(context: &Context, file: &Path) -> Result<String, Error> {
+    let body = read(file, BODY_MAX)?;
+    let signatures = read(&file.with_extension("sigs"), SIGNATURES_MAX)?;
+    report(context, Request::Submit { body, signatures })
+}
+
+pub fn report(context: &Context, request: Request) -> Result<String, Error> {
+    let nodes = matches!(request, Request::Table { of: Table::Nodes });
+    let mut reply = control::query(context, request)?;
+    if nodes {
+        let now = OffsetDateTime::now_utc();
+        for row in reply.as_array_mut().ok_or_else(invalid_report)? {
+            let issued = row["issued"].as_str().ok_or_else(invalid_report)?;
+            let time = OffsetDateTime::parse(issued, &Rfc3339).map_err(|_| invalid_report())?;
+            row["age-seconds"] = json!((now - time).whole_seconds().max(0));
+        }
+    }
+    Ok(format!("{reply:#}\n"))
+}
+
+fn invalid_report() -> control::Error {
+    control::Error::Unavailable(io::ErrorKind::InvalidData.into())
+}
+
+pub fn keys(context: &Context, name: Option<&KeyName>) -> Result<String, Error> {
+    let reply = control::query(context, Request::Table { of: Table::Keys })?;
+    let rows = reply.as_array().ok_or_else(invalid_report)?;
+    Ok(key_report(rows, name))
+}
+
+fn key_report(rows: &[Value], name: Option<&KeyName>) -> String {
+    let mut prefixes = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for version in rows.iter().filter_map(|row| row["version"].as_str()) {
+        if let Some(prefix) = version.get(..8) {
+            prefixes.entry(prefix).or_default().insert(version);
+        }
+    }
+    let mut listing =
+        String::from("NAME\tVERSION\tALGORITHM\tDIALECT\tHOLDER\tSTATE\tCREATED\tSTANDING");
+    if name.is_some() {
+        listing.push_str("\tPUBLIC");
+    }
+    listing.push('\n');
+    let selected = rows
+        .iter()
+        .filter(|row| name.is_none_or(|key| row["name"] == key.as_str()));
+    for row in selected {
+        if row["kind"] != "claim" {
+            listing.push_str(&row.to_string());
+            listing.push('\n');
+            continue;
+        }
+        let text = |key: &str| {
+            row[key]
+                .as_str()
+                .unwrap_or_default()
+                .escape_default()
+                .to_string()
+        };
+        listing.push_str(&text("name"));
+        if row["pinned"] == true {
+            listing.push_str(" (pinned)");
+        }
+        listing.push('\t');
+        let version = text("version");
+        let short = version.get(..8).filter(|prefix| {
+            name.is_none()
+                && prefixes
+                    .get(*prefix)
+                    .is_some_and(|versions| versions.len() == 1)
+        });
+        listing.push_str(short.unwrap_or(&version));
+        if row["current"] == true {
+            listing.push('*');
+        }
+        for field in [
+            "algorithm",
+            "dialect",
+            "holder",
+            "state",
+            "created",
+            "standing",
+        ] {
+            listing.push('\t');
+            listing.push_str(&text(field));
+        }
+        if name.is_some() {
+            listing.push('\t');
+            listing.push_str(&text("public"));
+        }
+        listing.push('\n');
+    }
+    listing
+}
+
+pub fn adopt(
+    context: &Context,
+    key: KeyName,
+    engine: &str,
+    argument: &str,
+) -> Result<String, Error> {
+    let (engine, handle) = handle(engine, argument)?;
+    report(
+        context,
+        Request::Adopt {
+            key,
+            engine,
+            handle,
+        },
+    )
+}
+
+fn handle(engine: &str, text: &str) -> Result<(Engine, Vec<u8>), Error> {
+    match engine {
+        "openssh" => {
+            let blob = Base64::decode_vec(text).map_err(|_| Error::InvalidHandle)?;
+            if !(1..=16 * 1024).contains(&blob.len()) {
+                return Err(Error::InvalidHandle);
+            }
+            Ok((Engine::Openssh, blob))
+        }
+        "gpg" => {
+            let grips: Vec<_> = text.split(',').collect();
+            if !(1..=2).contains(&grips.len())
+                || !grips.iter().all(|grip| {
+                    grip.len() == 40 && grip.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            {
+                return Err(Error::InvalidHandle);
+            }
+            let pairs = grips
+                .iter()
+                .flat_map(|grip| (0..40).step_by(2).map(move |i| &grip[i..i + 2]));
+            let bytes = pairs
+                .map(|pair| u8::from_str_radix(pair, 16).map_err(|_| Error::InvalidHandle))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((Engine::Gpg, bytes))
+        }
+        _ => Err(Error::InvalidHandle),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adoption_decodes_keygrips_in_order_and_ssh_blobs_as_base64() {
+        let first = "01".repeat(20);
+        let second = "AB".repeat(20);
+        assert_eq!(
+            handle("gpg", &format!("{first},{second}"))
+                .expect("two grips")
+                .1,
+            [[1u8; 20], [0xab; 20]].concat()
+        );
+        assert_eq!(handle("openssh", "AQI=").expect("public blob").1, [1, 2]);
+        assert!(handle("gpg", "01").is_err());
+        assert!(handle("gpg", &format!("{first},{second},{first}")).is_err());
+        assert!(handle("unknown", "AQI=").is_err());
+    }
 
     #[test]
     fn payload_replaces_or_adds_the_extension_beside_its_input() {

@@ -23,7 +23,7 @@ impl Node {
     fn new(name: &str) -> (Self, String) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().canonicalize().unwrap();
-        let context = Context::new(path.join("state"), path.join("run"));
+        let context = Context::new(path.join("state/pqp"), path.join("runtime/pqp"));
         let enrollment = command::init(&context, &NodeName::parse(name).unwrap(), &[]).unwrap();
         let writer = MakeStateDirectories.run(&context).unwrap();
         (
@@ -202,4 +202,166 @@ fn catch_up_resumes_after_the_request_limit() {
     });
     assert_eq!(attempts, 2);
     assert_eq!(c.log.serial(), 65);
+}
+
+#[test]
+fn three_nodes_agree_on_claims_and_expire_silent_nodes() {
+    use pqp::{actions::read_node_key, gossip::Table};
+    use time::{Duration, OffsetDateTime};
+    let (mut a, first) = Node::new("first");
+    let (mut b, second) = Node::new("second");
+    let (mut c, third) = Node::new("third");
+    let _keys = fleet(&mut a, &format!("{first}\n{second}\n{third}"));
+    b.join(&a.log.digest());
+    c.join(&a.log.digest());
+    connect(&mut a, &mut b).expect("first to second");
+    let (left, right) = common::pair();
+    thread::scope(|s| {
+        let server = s.spawn(|| b.endpoint().gossip(right, Role::Responder, None));
+        c.endpoint()
+            .gossip(left, Role::Initiator, None)
+            .expect("third to second");
+        server.join().unwrap().expect("second accepts third");
+    });
+    let now = OffsetDateTime::from_unix_timestamp(1800000000).unwrap();
+    let nodes = [&a, &b, &c];
+    let mut tables = [Table::default(), Table::default(), Table::default()];
+    let mut messages = Vec::new();
+    for (node, table) in nodes.iter().zip(&mut tables) {
+        let raw = read_node_key(&node.context).unwrap();
+        let key = node
+            .log
+            .activate(NodeKey::parse(std::str::from_utf8(&raw).unwrap()).unwrap())
+            .unwrap();
+        let claims = if messages.is_empty() {
+            vec![
+                serde_json::json!({"key":"release","version":version(b"x").as_str(),"dialect":"ssh-agent","handle":"eA==","public":"eA==","tool-algorithm":"ssh-ed25519","state":"ready","created":"2026-12-20T00:00:00Z"}),
+            ]
+        } else {
+            vec![]
+        };
+        messages.push(
+            table
+                .issue(
+                    &node.log,
+                    &key,
+                    vec!["mesh:8031".into()],
+                    vec![],
+                    claims,
+                    now,
+                )
+                .expect("advert"),
+        );
+    }
+    for (node, table) in nodes.iter().zip(&mut tables) {
+        for message in &messages {
+            table.accept(&node.log, message, now);
+            assert!(!table.accept(&node.log, message, now));
+        }
+        let mut altered = messages[0].clone();
+        let pqp::gossip::Message::Advert {
+            ref mut signatures, ..
+        } = altered
+        else {
+            panic!("missing advert")
+        };
+        signatures[0].value[0] ^= 1;
+        assert!(!Table::default().accept(&node.log, &altered, now));
+        assert_eq!(table.adverts().count(), 3);
+        let claims = table
+            .adverts()
+            .flat_map(|ad| ad.custody.iter().map(|value| (ad.node.as_str(), value)));
+        let keys = pqp::key::Table::new(&node.log, claims);
+        let local = pqp::key::Custody {
+            claims: vec![],
+            unadopted: vec![],
+        };
+        let report = keys.report(&node.log, &local, None);
+        assert!(
+            serde_json::to_string(&report)
+                .unwrap()
+                .contains("holder-not-permitted")
+        );
+        table.refresh(&node.log, now + Duration::seconds(91));
+        assert_eq!(table.adverts().count(), 0);
+    }
+}
+
+#[test]
+fn pin_order_is_statement_order_even_when_digests_sort_differently() {
+    let (mut first, enrollment) = Node::new("first");
+    let mut handles = [b"first".as_slice(), b"second".as_slice()];
+    handles.sort_by_key(|h| std::cmp::Reverse(version(h)));
+    let mut body = format!("{enrollment}\n[[key]]\nname='owner'\n");
+    for (label, handle) in ["ml-dsa-65", "ed25519"].into_iter().zip(handles) {
+        let value = Base64::encode_string(handle);
+        body.push_str(&format!("[[key.version]]\nalgorithm='{label}'\nform='sshsig'\nhandle='{value}'\npublic='{value}'\n"));
+    }
+    fleet(&mut first, &body);
+    let actual: Vec<_> = first.log.pins().into_iter().map(|p| p.handle).collect();
+    assert_eq!(actual, handles);
+}
+
+#[test]
+#[ignore = "uses two pqp-agent processes and TCP in the contract job"]
+fn two_processes_discover_each_other() {
+    use std::{
+        fs,
+        process::{Child, Command},
+        time::{Duration, Instant},
+    };
+    struct Running(Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    fn cli(root: &std::path::Path) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pqp-agent"));
+        cmd.env_clear()
+            .env("HOME", root)
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_STATE_HOME", root.join("state"))
+            .env("XDG_RUNTIME_DIR", root.join("runtime"))
+            .env("PATH", std::env::var_os("PATH").expect("path"));
+        cmd
+    }
+    let (mut a, first) = Node::new("first");
+    let (mut b, second) = Node::new("second");
+    fleet(&mut a, &format!("{first}\n{second}"));
+    b.join(&a.log.digest());
+    let mut children = Vec::new();
+    let mut dirs = Vec::new();
+    for (node, port, peers) in [(a, 8031, ""), (b, 8032, "'127.0.0.1:8031'")] {
+        let root = node._dir.path().canonicalize().unwrap();
+        drop(node.writer);
+        fs::create_dir_all(root.join("config/pqp")).unwrap();
+        fs::write(
+            root.join("config/pqp/agent.toml"),
+            format!("listen='0.0.0.0:{port}'\naddresses=['127.0.0.1:{port}']\npeers=[{peers}]\n"),
+        )
+        .unwrap();
+        dirs.push((node._dir, root));
+    }
+    for (_, root) in &dirs {
+        children.push(Running(cli(root).arg("run").spawn().unwrap()));
+    }
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        let mut complete = true;
+        for ((_, root), child) in dirs.iter().zip(&mut children) {
+            assert!(child.0.try_wait().unwrap().is_none(), "run exited");
+            let result = cli(root).arg("nodes").output().expect("nodes");
+            let listing = String::from_utf8(result.stdout).expect("nodes");
+            complete &=
+                result.status.success() && listing.contains("first") && listing.contains("second");
+        }
+        if complete {
+            break;
+        }
+        assert!(Instant::now() < until, "nodes did not converge");
+        thread::sleep(Duration::from_millis(100));
+    }
+    drop(children);
 }

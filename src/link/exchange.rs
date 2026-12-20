@@ -11,6 +11,10 @@ use crate::config::Context;
 use crate::fleet::{self, BODY_MAX, Log, SIGNATURES_MAX, valid_digest};
 
 const EXCHANGE_MAX: usize = 64;
+
+#[derive(Debug, thiserror::Error)]
+#[error("diverged fleet logs")]
+pub(crate) struct Divergence(pub crate::gossip::Position);
 const EXCHANGE_STEP: Duration = Duration::from_secs(10);
 
 #[derive(Serialize, Deserialize)]
@@ -88,16 +92,16 @@ fn decode(value: &str, limit: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-struct Exchange<'a, W> {
+struct Exchange<'a, 'b, W> {
     channel: &'a mut Channel<W>,
     log: &'a mut Log,
-    context: &'a Context,
-    writer: &'a Writer,
+    on_append: &'a mut super::Append<'b>,
     start: u64,
     used: usize,
+    divergence: bool,
 }
 
-impl<W: Wire> Exchange<'_, W> {
+impl<W: Wire> Exchange<'_, '_, W> {
     fn count_request(&mut self) -> io::Result<()> {
         next_request(self.used, self.start, self.log.serial())?;
         self.used += 1;
@@ -190,7 +194,10 @@ impl<W: Wire> Exchange<'_, W> {
                     self.done()?;
                     return self.finish(peer);
                 }
-                Message::Leave { why } if why == "diverged" => return Err(invalid("diverged")),
+                Message::Leave { why } if why == "diverged" => {
+                    self.divergence = true;
+                    return Err(invalid("diverged"));
+                }
                 _ => return Err(invalid("unexpected fleet request")),
             };
             self.send(reply)?;
@@ -233,10 +240,7 @@ impl<W: Wire> Exchange<'_, W> {
         }
         let body = decode(&body, BODY_MAX)?;
         let signatures = decode(&signatures, SIGNATURES_MAX)?;
-        match self
-            .log
-            .append(self.context, self.writer, serial, &body, &signatures)
-        {
+        match (self.on_append)(self.log, serial, &body, &signatures) {
             Ok(()) => Ok(()),
             Err(fleet::Error::Unreadable) if self.log.held() == Some(serial) => Ok(()),
             Err(error) => Err(io::Error::new(ErrorKind::InvalidData, error)),
@@ -244,6 +248,7 @@ impl<W: Wire> Exchange<'_, W> {
     }
 
     fn diverged(&mut self) -> io::Result<()> {
+        self.divergence = true;
         for serial in (0..self.start).rev() {
             if self.used == EXCHANGE_MAX {
                 self.channel.leave("diverged");
@@ -286,6 +291,17 @@ pub(super) fn exchange<W: Wire>(
     context: &Context,
     writer: &Writer,
 ) -> io::Result<()> {
+    exchange_with(channel, role, log, &mut |log, n, body, sigs| {
+        log.append(context, writer, n, body, sigs)
+    })
+}
+
+pub(super) fn exchange_with<W: Wire>(
+    channel: &mut Channel<W>,
+    role: Role,
+    log: &mut Log,
+    on_append: &mut super::Append<'_>,
+) -> io::Result<()> {
     let start = log.serial();
     let digest = log.digest();
     if !valid_digest(&digest) {
@@ -294,10 +310,10 @@ pub(super) fn exchange<W: Wire>(
     let mut exchange = Exchange {
         channel,
         log,
-        context,
-        writer,
+        on_append,
         start,
         used: 0,
+        divergence: false,
     };
     exchange.send(Message::Position {
         serial: start,
@@ -309,7 +325,7 @@ pub(super) fn exchange<W: Wire>(
     if !valid_digest(&digest) {
         return Err(invalid("invalid fleet position"));
     }
-    match start.cmp(&serial) {
+    let result = match start.cmp(&serial) {
         Ordering::Less => exchange.catch_up(serial),
         Ordering::Greater => exchange.serve(),
         Ordering::Equal if digest == exchange.log.digest() => exchange.conclude(),
@@ -317,7 +333,14 @@ pub(super) fn exchange<W: Wire>(
             Role::Initiator => exchange.diverged(),
             Role::Responder => exchange.serve(),
         },
+    };
+    if exchange.divergence {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            Divergence(crate::gossip::Position { serial, digest }),
+        ));
     }
+    result
 }
 
 #[cfg(test)]

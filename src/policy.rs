@@ -84,6 +84,58 @@ pub enum Error {
 }
 
 impl Policy {
+    pub(crate) fn writer(&self, key: &str) -> Option<&str> {
+        self.custody
+            .iter()
+            .find(|entry| entry.key.as_ref() == key)
+            .and_then(|entry| entry.nodes.first())
+            .map(AsRef::as_ref)
+    }
+
+    pub(crate) fn may_hold(&self, key: &str, node: &str, pinned: bool) -> bool {
+        self.custody.iter().any(|entry| {
+            if pinned {
+                covers(&entry.key, key) && any_match(&entry.nodes, node)
+            } else {
+                entry.key.as_ref() == key && entry.nodes.iter().any(|n| n.as_ref() == node)
+            }
+        })
+    }
+
+    pub(crate) fn permits(
+        &self,
+        asker: &str,
+        receiver: &str,
+        performer: &str,
+        key: &str,
+        operation: Operation,
+    ) -> bool {
+        if operation == Operation::Approve && asker.strip_prefix("node/") != Some(receiver) {
+            return false;
+        }
+        self.rule.iter().any(|r| {
+            any_match(&r.askers, asker)
+                && any_match(&r.keys, key)
+                && r.operations.contains(&operation)
+                && (r.nodes.is_empty() || any_match(&r.nodes, performer))
+                && destination(r.receivers.as_deref(), asker, receiver)
+        })
+    }
+
+    pub(crate) fn permits_stream(
+        &self,
+        asker: &str,
+        receiver: &str,
+        performer: &str,
+        dialect: Dialect,
+    ) -> bool {
+        self.stream.iter().any(|r| {
+            any_match(&r.askers, asker)
+                && r.dialects.contains(&dialect)
+                && any_match(&r.nodes, performer)
+                && destination(r.receivers.as_deref(), asker, receiver)
+        })
+    }
     pub fn validate(&self, nodes: &[&str], pins: &[&str]) -> Result<(), Error> {
         for entry in &self.custody {
             if !key_pattern(&entry.key)
@@ -360,6 +412,13 @@ impl Grant<'_> {
             }),
         }
     }
+}
+
+fn destination(receivers: Option<&[Box<str>]>, asker: &str, receiver: &str) -> bool {
+    receivers.map_or_else(
+        || asker.strip_prefix("node/") == Some(receiver),
+        |names| names.iter().any(|n| n.as_ref() == receiver),
+    )
 }
 
 fn exact_nodes(names: &[Box<str>]) -> bool {

@@ -27,7 +27,7 @@ A slice adds only what it names. Later slices are not prepared for.
 | 1  | Shipped algorithms            | c7969a1 |
 | 1a | Key loading and test hygiene  | 439500b |
 | 2  | Fleet log                     | 95c81c2 |
-| 3  | Connections                   |         |
+| 3  | Connections                   | 19792d3 |
 | 4  | Gossip and the key table      |         |
 | 5  | Requests, policy, the record  |         |
 | 6  | GnuPG key steps               |         |
@@ -156,7 +156,7 @@ enrolled gets the log and is then refused; a changed byte anywhere in the handsh
 fails it; a node enrolled under two algorithms connects after one is banned.
 
 The mesh checks passed at `19792d3`. The two-machine timing check in `link.md`
-remains open. The connection limits are unchanged.
+passed on 2026-12-20. Opening a conversation including catch-up took 116.04 ms.
 
 ### 4. Gossip and the key table
 

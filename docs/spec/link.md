@@ -694,7 +694,11 @@ identity are absent, since a node need not prove itself to itself.
 - The handshake is pqp's own arrangement: two one-time HPKE setups bound by a common
   hash, followed by signatures over the transcript. Each part is standard; the
   arrangement has had no outside review (`architecture.md`, "Limits").
-- `CONNECT_LIMIT`, `HELLO_LIMIT`, `EXCHANGE_STEP`, and `OPEN_LIMIT` are reasoned, not
-  measured. Slice 3 of `build-plan.md` measures them between two of the owner's machines
-  and corrects this table; a limit is lowered to fit the measurement, never raised
-  without the owner's word.
+- On 2026-12-20, `ga42` connected to `gz44` over the tailnet on port 8033 with
+  `19792d3` (Dagu `pqp-1220-1a-live3`). Client elapsed times from dial start
+  were 5.48 ms at TCP connect, 15.28 ms after sending the last handshake bytes,
+  97.03 ms after sending `done` for a one-statement catch-up, 110.13 ms after
+  sending the gossip opener and 116.04 ms after receiving the reply.
+  The longest gap between exchange writes was 51.23 ms. This one sample does
+  not cover a relayed connection or a maximum-size statement. Keep the bounds
+  in Constants for those cases.

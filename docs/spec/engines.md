@@ -79,7 +79,7 @@ different nodes in general and never assume they share one.
 8. **Serve a stream.** Given a command line: confirm every argument against the
    adapter's list of options that are safe to run for another node, then run the tool
    with it, connecting its inputs and outputs to the stream's channels (`link.md`).
-   Private-key steps the tool makes while serving go to `pqp-agent` like any other.
+   Each private-key step needs fresh authorization by the stream's asker (`link.md`).
 
 ### Mesh signatures
 
@@ -112,9 +112,21 @@ reads them.
 
 ## Streams and command lines
 
-A stream runs a tool's command line on a node other than the caller's. The serving node
-runs it as itself, with its own files and network, so an unchecked command line would
-hand the caller that node. Each adapter therefore carries a list of the options it
+A stream runs a tool in an isolated environment on the serving node. Policy names
+the exact serving node for the workload. Each serving identity has one access
+profile per dialect. Workloads requiring different access use distinct identities
+with separate environments, even on one host. The operator supplies the isolation
+and the adapter refuses to serve without it. The same rules apply to a local stream.
+
+Give the child only the tool and its runtime, profile-specific public trust data,
+the stream's private work directory, its session tool socket and its channels.
+Exclude inherited descriptors, private keys, other sessions, standing sockets,
+control sockets and agent state. Deny network access except as the dialect
+requires. The environment must enforce finite process, memory and storage quotas.
+Destroy writable state and terminate remaining child processes on every exit,
+including denial after setup or a lost connection.
+
+Each adapter carries a list of the options it
 accepts for streams, with the number of arguments each takes; an argument not on the
 list is refused. The list also tells both ends which arguments are files, so that file
 contents travel on stream channels and no path on the serving node is ever read or
@@ -147,3 +159,5 @@ front's standard error (`requests.md`, "Reason codes").
 3. A step is checked against its request before policy is consulted, so policy judges
    true statements.
 4. Stream command lines are accepted by list, option by option.
+5. An exact serving identity selects one isolated tool profile per dialect.
+   The operator controls the environment. The stream cannot select another profile.

@@ -97,8 +97,8 @@ it; it belongs to `daemon`, which passes a unit the values it needs as fields.
 ## Shared state in `pqp-agent`
 
 `pqp-agent run` is threads and blocking I/O: one thread accepting node connections, one
-per connection, one per gossip peer, one accepting on the control socket, one per tool
-socket, one per client connection. They share:
+per admitted connection, one per gossip peer, one listener per permitted local
+endpoint and one worker per admitted client. They share:
 
 | State                 | Changed by                                   | Shape                              |
 |-----------------------|----------------------------------------------|------------------------------------|
@@ -109,8 +109,14 @@ socket, one per client connection. They share:
 | Sessions              | Fronts connecting and leaving                | A map behind a lock                |
 | Pending approvals     | Performing; the approval surface             | A map behind a lock, with a waiter per entry |
 
-A request is judged against one snapshot of the fleet state and key table from start to
-finish.
+Take a consistent snapshot for each decision. The checked request carries the
+fleet position and custody revision used to authorize it. Serialize the final
+comparison and dispatch with changes to those inputs. Repeat at release. A stale
+decision cannot start work or release bytes (`requests.md`). Never hold these locks
+across a prompt, engine call or network wait.
+
+The record writer owns ID reservation and durable acceptance together. Concurrent
+submissions wait for its decision. Recovery completes before any dispatch.
 
 ## Types that carry the rules
 

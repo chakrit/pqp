@@ -1,6 +1,6 @@
 # pqp: build plan
 
-Status: draft. Nothing is built yet. This file is the order to build pqp in. Each slice
+Status: draft. The skeleton and initial algorithm work landed. Each remaining slice
 is small enough to finish and prove before the next begins, and each ends with something
 that runs.
 
@@ -24,7 +24,8 @@ A slice adds only what it names. Later slices are not prepared for.
 | #  | Slice                         | Done    |
 |----|-------------------------------|---------|
 | 0  | Skeleton and jobs             | c9b8eb4 |
-| 1  | Shipped algorithms            |         |
+| 1  | Shipped algorithms            | c7969a1 |
+| 1a | Key loading and test hygiene  |         |
 | 2  | Fleet log                     |         |
 | 3  | Connections                   |         |
 | 4  | Gossip and the key table      |         |
@@ -34,6 +35,45 @@ A slice adds only what it names. Later slices are not prepared for.
 | 8  | OpenSSH key steps             |         |
 | 9  | Streams                       |         |
 | 10 | Key management and the switch |         |
+
+### Zero-trust backlog
+
+Target work in dependency order. Each entry adds acceptance checks to the matching
+slice below. Close it only with the implementing commit and test evidence. The
+historical slice 1 result predates these checks.
+
+- [ ] **1a — next.** Split structural key loading from activation. Parsing must
+  perform no private operation. Use an explicit eligible key set in unit tests.
+  Verify no inactive version signs, an inconsistent active key fails, and a valid
+  remaining version works. Remove secret-bearing diagnostics and test assertions,
+  protect temporary directories and wipe exported test secrets. Keep the existing
+  test budget. Report the measured runtime and any remaining overrun.
+- [ ] **2 — authority and recovery.** Connect activation to the verified fleet log.
+  Implement writer and receiver validation, inherited grant reporting, exclusive
+  state ownership and recovery from held statements and forks. Derive version IDs
+  from handles. Test replacement identities and restart after a ban.
+- [ ] **3 — peers.** Verify complete allowed signature sets for enrolled nodes.
+  Bound exchange work. Test catch-up across multiple connections, no service while
+  suspended and fresh authentication after a position change.
+- [ ] **4 — local and custody boundaries.** Separate control endpoints before
+  exposing any mutations. Derive current signing versions from writer history.
+  Test missing advertisements, unauthorized local access and recovery after restart.
+- [ ] **5 — request lifetime.** Import a remote public seal key from enrollment.
+  Enforce receiver policy, atomic acceptance, dispatch and release checks. Test
+  concurrent duplicates, lost replies, failed sync and unauthorized delivery.
+- [ ] **6 — GnuPG.** Bind each tool call to its live local session. Exercise
+  missing and expired tokens and separation from the key-side home.
+- [ ] **7 — consent.** Verify complete pinned signature sets. Exercise owner-only
+  prompts, changed bytes, cancellation and revocation while waiting.
+- [ ] **8 — OpenSSH.** Enforce standing socket grants and per-session separation.
+  Check framed aggregate sizes at the supported boundary.
+- [ ] **9 — streams.** Enforce isolated tool profiles, exact destinations and
+  recipients, resource bounds and separate consent for each nested operation.
+  Verify OS isolation before advertising service. Test refusal, cancellation and
+  cleanup with real adapters. Disable serving on unsupported platforms.
+- [ ] **10 — lifecycle.** Serialize management per name. Check simultaneous
+  rotations, replica retirement, unavailable writers, offline handoff and migration
+  reports that distinguish unresolved names from completed ones.
 
 ### 0. Skeleton and jobs
 
@@ -60,6 +100,12 @@ Done when: layer 2 of `testing.md` passes, and the four points under
 signatures verify in pqp, pqp's verify in OpenSSL, the `hpke` crate offers what sealing
 and the handshake need, and `Cargo.lock` has no `aws-lc`. If any fails, stop and raise
 it before anything else is built on it.
+
+### 1a. Key loading and test hygiene
+
+Use `shipped-algorithms.md` and `testing.md` layers 1 and 2. Keep the fleet parser
+in slice 2. Prove the loading boundary with generated keys and the existing OpenSSL
+fixtures before integrating fleet state. Include the reverse OpenSSL contract job.
 
 ### 2. Fleet log
 
@@ -165,7 +211,7 @@ with a terminal (`link.md`, "A terminal"); `make_stream_directory`, `write_strea
 `make_terminal_raw`. First confirm the terminal crates as `crate.md` says.
 
 Done when: the stream items of layer 3 pass; layer 5 passes through the stream shape,
-the interactive login included; end to end, a file larger than memory is signed through
+the interactive login included; end to end, input larger than memory is signed through
 a stream and the cut-off case exits distinctly.
 
 ### 10. Key management and the switch

@@ -189,7 +189,37 @@ secret = "<base64, 32 bytes>"
 `pqp-agent` refuses to start when the file has any permission bit set for group or
 others, an unknown field, no `[[sign]]`, a label twice, or a secret of the wrong length.
 In memory the secrets live in a type that wipes itself when dropped and cannot be
-printed (`crate.md`).
+printed (`crate.md`). Apply this to serialized and decoded secret buffers and test
+material too. A diagnostic identifies a failing field without echoing any value
+from the file, even a misplaced value in an algorithm field.
+
+### Activating a node key
+
+Target behavior for `run`. Separate structural loading from private operations.
+
+1. Check file ownership, type and permissions on the opened file before reading.
+   Parse the shape and validate the format, labels, uniqueness, encodings and
+   lengths for every entry. Do no signing, including validation signatures.
+2. Check the anchor and fleet history (`agent.md`, "Starting and stopping `run`").
+   During initial catch-up, unresolved history or suspension, keep node signing
+   and opening sealed answers disabled.
+3. Identify the enrollment by matching the locally derived seal public key.
+   Require a unique matching entry. No match leaves the node unenrolled.
+   Multiple matches are an error. Use only the entry's currently allowed signing
+   versions. Require at least one and match each by label and derived public key.
+   A missing or inconsistent required key disables the identity. Never substitute
+   another local version or continue with a subset.
+4. Run any signing self-check only for a matched active version. A banned or
+   unenrolled version stays inactive even for a self-check. An inactive version
+   that passes the structural checks needs no private operation for startup.
+5. On a fleet change suspend use of the old identity before activating the new
+   one. Drop excluded key material and invalidate old signing permissions.
+   Recheck eligibility immediately before signing or opening and before releasing
+   a result. Keep the fleet log exchange available during recovery as in `link.md`.
+
+For enrollment, `init` exports the raw public values without activating a mesh
+identity. A sender imports the receiver's public seal key from the checked
+enrollment alone. Test sealing without access to the recipient's private key.
 
 ### What `pqp-agent init` prints
 

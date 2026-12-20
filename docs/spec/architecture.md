@@ -159,9 +159,10 @@ come from depends on whether the name is pinned:
 | Other keys | Custody claims by nodes that policy lets hold the name | What applications sign and decrypt with |
 
 Every mesh signature must be checkable against the fleet log alone, so askers and
-approvers are pinned keys. The keys applications use are not pinned: a holder that
-creates a new version announces it, and the announcement counts when policy lets that
-node hold that name. This keeps rotation an everyday operation that needs no fleet key.
+approvers are pinned keys. For unpinned names, the first custody node in policy
+owns generation, rotation and signing. Its durable history determines the current
+version. Other holders can serve permitted decryption and publication. Ordinary
+rotation still needs no fleet key.
 
 **One rule for all signing names.** A signature by a name counts only when every allowed
 version of that name has signed. A version is allowed when the fleet state lists it and
@@ -176,6 +177,31 @@ which nodes hold which key versions, which nodes have which engines, and which
 algorithms each engine supports. The reports the philosophy asks for are read from this
 table.
 
+## Zero trust
+
+Owner, 2026-12-20: "ok i want zero trust added in where make sense."
+
+The following boundaries are derived design decisions. The owner provisions the
+anchor independently and controls the fleet signing keys. Each node trusts its OS
+to isolate workloads, the key holder to guard its key and a selected stream host
+with the plaintext it processes. Neither a network location nor enrollment grants
+permission to perform an operation.
+
+- Expose only the local capabilities a workload needs (`agent.md`). Keep node use,
+  administration and owner decisions separate. A request from the same machine
+  goes through the same performer checks.
+- Authenticate the signed intent independently of the carrier. One policy entry
+  must authorize the asker, operation, resource, performer and result destination
+  together (`policy.md`). Each nested operation needs its own authorization.
+- Use gossip for discovery. An unpinned key's designated writer keeps its signing
+  history across outages (`keys.md`). An absent writer means signing is unavailable.
+- Apply verified changes at dispatch and release, including during approval and
+  streaming (`requests.md`). A partition can hide a new decision. Matching local
+  histories prove agreement only up to the position checked (`fleet.md`).
+- Keep private inputs within the authorized roles. Preserve the signed evidence
+  locally and restrict who may read it. A compromised holder or stream endpoint
+  can misuse what it already possesses. Revocation only limits future access.
+
 ## A request
 
 A request is a JSON document, signed as the exact bytes that were sent. It carries:
@@ -189,7 +215,8 @@ A request is a JSON document, signed as the exact bytes that were sent. It carri
 | `dialect`     | The label of the tool language `input` is written in                     |
 | `input`       | The tool's own bytes: a private-key step, a command line, or parameters  |
 | `performer`   | The node chosen to carry it out                                          |
-| `receiver`    | The node that is to get the answer                                       |
+| `receiver`    | The node authorized to receive the answer                                |
+| `parent`      | Digest of the stream request, present only for a nested key step         |
 | `expires`     | When it stops being acceptable                                           |
 | `fleet`       | The fleet log position the asking node had                               |
 | `description` | The asker's own words about what this is for; always shown as a claim    |
@@ -207,8 +234,8 @@ Life of a key step, the common case:
 4. `pqp-agent` finds the key name and version for the handle in the step, picks a
    performer from the advertisements, and builds the request around the step's bytes.
 5. The asker signs the request. When the asker is a pinned key, the front signs it with
-   the tool that holds that key. When no asker was named, the node asks as itself and
-   `pqp-agent` signs with the node key.
+   the tool that holds that key. Asking without a named key requires local permission
+   to use the node identity.
 6. `pqp-agent` connects to the performer and sends the signed request.
 7. The performer checks, in this order and refusing at the first failure: the request
    is well formed and addressed to it; its own fleet state is not behind the request's;
@@ -243,8 +270,8 @@ stream to it. The application can force either with the environment variable
 `PQP_SHAPE` (`gpg.md`, `openssh.md`).
 
 When a tool running for a stream reaches its own private-key step on the serving node,
-that step becomes a new request. It is sent back down the stream to be signed by the
-stream's asker, so a serving node never gains the asker's authority (`link.md`).
+that step becomes a new request. The asking node checks its parent, obtains separate
+local consent and requests the asker's signature on those exact bytes (`link.md`).
 
 Migrating the fleet is a loop over `rotate` requests, run from one command
 (`keys.md`).
@@ -287,6 +314,11 @@ provide their cryptographic responses.
 The application sees one request and one secret returned. The unseal requests, phone
 notifications, and key derivation are internal to the flow.
 
+The store owns the two-operator requirement. It binds both distinct responses to
+one unseal transaction, store, recipient and expiry, rejects duplicates and releases
+nothing on a partial result. A list of alternative policy approvers cannot express
+this requirement. The store protocol and phone adapter remain application work.
+
 ## The record
 
 A performer writes one entry per request it received and judged: the signed request with
@@ -300,7 +332,7 @@ format.
 |---------|---------------------------------------------------------------------------------|
 | Ban     | The owner issues a fleet statement banning an algorithm label. Each node applies it the moment it has the statement: it performs no operation with a key under that label and counts no signature under it. Custody claims under it stay visible in reports, marked banned. The two things still accepted for such a key are `rotate` and `retire`, which do not use it; they are how a fleet leaves the algorithm. Nothing is installed. |
 | Plug    | The operator installs or upgrades tools where needed and admits the replacement algorithm in a statement that names it for each tool. `pqp-agent engines` shows which nodes can now use it. |
-| Migrate | `pqp-agent migrate` sends a `rotate` request for each key name whose newest version is under a banned algorithm, and prints the names that still have none under an allowed one. |
+| Migrate | `pqp-agent migrate` consults each unpinned name's writer, rotates banned current versions and reports unresolved names (`keys.md`). |
 
 Keys that sign mesh messages (nodes, askers, approvers) are pinned, so replacing theirs
 is a fleet statement. An operator who enrolls each of them under two algorithms ahead of
@@ -352,8 +384,9 @@ These hold in every spec file.
 
 - Approval is per request. There is no "approve for a while"; a workload that needs many
   operations is given a rule without approval, or its owner consents many times.
-- A request is performed at most once because it names its performer. If that node
-  disappears before answering, the front signs a new request.
+- The front may choose another performer only before any request bytes are sent.
+  After transmission begins, a lost reply means completion is unknown. Never retry
+  automatically. The performer durably consumes each accepted request ID once.
 - The link assumes every node can connect to every other. Reaching a node through a
   third one is not designed.
 - The connection handshake is pqp's own arrangement of published parts: HPKE with the
@@ -393,9 +426,9 @@ The philosophy did not state these. Strike any.
     and that node's approval surface asks the owner. Each request is approved singly.
 11. The asker's signature is made by the front, in the asking process, with the tool
     that holds the asker's key. `pqp-agent` never needs an asker's private key. A caller
-    that names no asker asks as the node.
+    that names no asker needs explicit permission to ask as the node.
 12. A private-key step that arises on a node serving a stream is signed by the stream's
-    asker, not by the serving node.
+    asker only after separate consent for the exact nested request.
 13. Nodes connect directly to each other for each request; advertisements spread by
     gossip. There is no relaying of requests through other nodes.
 14. The first link is direct TCP, taken from the philosophy's example of "direct

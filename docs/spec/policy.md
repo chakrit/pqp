@@ -21,9 +21,8 @@ Policy answers three questions and nothing else:
 
 Nothing is allowed unless a list entry allows it. An empty policy refuses everything.
 
-Policy reads five things about a request: the asker's name, the key's name, the
-operation or the stream's dialect, the performing node's name, and which approvers have
-signed. It never reads the request's input, its description, or the time.
+Policy matches the signed asker, key, operation or stream dialect, performer,
+receiver and approvals. It does not infer authority from input or description.
 
 ## Schema
 
@@ -33,6 +32,12 @@ signed. It never reads the request's input, its description, or the time.
 |---------|------------------|----------|------------------------------------------------------|
 | `key`   | key pattern      | yes      | The key names this entry covers                      |
 | `nodes` | list of node patterns | yes; at least one | The nodes that may hold those names         |
+
+For an unpinned name require one exact key entry with distinct exact enrolled nodes.
+The first node is the writer (`keys.md`). Only it can generate, rotate or sign.
+Replicas may decrypt, publish or retire their local copy when a rule permits it.
+Patterns apply only to pinned custody. Reject overlapping custody entries for an
+unpinned name and validate the resulting state on every fleet change.
 
 ### `[[policy.rule]]`
 
@@ -50,8 +55,18 @@ signed. It never reads the request's input, its description, or the time.
 |------------|-----------------------|-------------------|----------------------------------------------|
 | `askers`   | list of key patterns  | yes; at least one | Who may ask                                  |
 | `dialects` | list of dialects      | yes; at least one | The stream dialects covered: `gpg`, `ssh`    |
-| `nodes`    | list of node patterns | yes; at least one | The nodes that may serve. A serving node sees the plaintext, so a stream entry always says which |
+| `nodes`    | list of exact names   | yes; at least one | Serving nodes trusted with this stream's plaintext |
 | `approval` | list of key names     | no                | As in `[[policy.rule]]`                      |
+
+### Receiver restrictions on both kinds of rule
+
+Both tables accept `receivers`, a nonempty list of distinct exact node names.
+The signed receiver must appear in that rule's list. Omission permits only a node
+asking as itself with its own name as receiver. A pinned asker therefore needs an
+explicit destination. For `approve`, also require the receiver to be the node asking
+for approval. For streams require the receiver to be the authenticated asking node.
+Nested steps name the stream server as receiver and need a key rule covering that
+destination. No entry can supply a missing condition for another.
 
 ### Patterns
 
@@ -88,9 +103,11 @@ The statement is refused (`fleet.md`, check 8) when:
 1. a required field is absent or a required list is empty;
 2. a pattern or an `approval` name breaks the rules under "Patterns";
 3. a `[[policy.rule]]` lists `approve` among its `operations` and has a non-empty
-   `approval`.
+   `approval`;
+4. a receiver list breaks the receiver restrictions, a stream node is a pattern
+   containing a wildcard, or custody violates the writer rule.
 
-Names in policy are not checked against the rest of the fleet state. A rule that names
+Apart from writer and replica validation, references can be dormant. A rule that names
 a node that is not enrolled, or a key that does not exist, matches nothing. An
 `approval` that names a key that is not pinned can never be satisfied, so its rule
 allows nothing.
@@ -100,7 +117,7 @@ allows nothing.
 The performer runs this for every request whose operation is not `stream`, after the
 checks that come before policy in `requests.md` (the request is for this node, fresh,
 unseen, its asker's signature counts, and its step matches its fields). The inputs are
-the asker's name, the key's name, the operation, this node's name, and the set of
+the asker, key, operation, performer, receiver and the set of
 approvers: the names whose approval of this request counts (see "Approval").
 
 The result is one of three:
@@ -116,7 +133,8 @@ Procedure:
 1. **Custody permission.** Find a `[[policy.custody]]` entry whose `key` matches the key
    name and one of whose `nodes` matches this node. None: Refused, condition "this node
    may not hold this key".
-2. **Matching rules.** Collect every `[[policy.rule]]` for which all four hold: one of
+2. **Matching rules.** Keep only rules permitting this receiver. Of these collect
+   every `[[policy.rule]]` for which all four hold: one of
    `askers` matches the asker; one of `keys` matches the key name; `operations` contains
    the operation; `nodes` is absent or empty, or one of `nodes` matches this node. None:
    Refused, condition "no rule allows this".
@@ -137,9 +155,10 @@ approver's key.
 ## Judging a stream
 
 The serving node runs this for a request whose operation is `stream`. The inputs are the
-asker's name, the request's dialect, this node's name, and the set of approvers.
+asker, dialect, performer, receiver and set of approvers.
 
-1. **Matching entries.** Collect every `[[policy.stream]]` for which all three hold: one
+1. **Matching entries.** Keep only entries permitting this receiver. Of these collect
+   every `[[policy.stream]]` for which all three hold: one
    of `askers` matches the asker; `dialects` contains the dialect; one of `nodes`
    matches this node. None: Refused, condition "no stream entry allows this".
 2. Steps 3 to 5 of "Judging a key operation", over the matching entries.
@@ -170,7 +189,8 @@ entry for the approver's key. A rule for `approve` cannot itself ask for approva
 ## What the asking node uses policy for
 
 The asking node holds the same policy and runs the same two procedures with a candidate
-performer's name in place of "this node" and an empty set of approvers. The result is a
+performer, the actual intended receiver and an empty set of approvers. For listings
+use the session's receiver, including the serving node for nested work. The result is a
 prediction. It is used for four things and decides nothing:
 
 1. **Picking a performer.** A node whose prediction is Refused is not a candidate
@@ -198,7 +218,7 @@ nodes do not route to a node that may not hold a name, and that node does not pe
 on the name even when asked directly.
 
 When a new policy takes effect, every claim is judged again under it (`keys.md`), and a
-request not yet judged is judged under the new policy.
+pending work follows the dispatch and release checks in `requests.md`.
 
 ## Worked policy: the reference scenario
 
@@ -247,12 +267,14 @@ operations = ["approve"]
 
 [[policy.rule]]
 askers = ["job-images"]
+receivers = ["gz44"]
 keys = ["release-signing"]
 operations = ["sign"]
 approval = ["owner"]
 
 [[policy.rule]]
 askers = ["job-images"]
+receivers = ["gz44"]
 keys = ["image-archive"]
 operations = ["decrypt"]
 approval = ["owner"]
@@ -261,6 +283,7 @@ approval = ["owner"]
 
 [[policy.rule]]
 askers = ["agent-*"]
+receivers = ["ga42", "gz44"]
 keys = ["commit-signing"]
 operations = ["sign"]
 
@@ -268,6 +291,7 @@ operations = ["sign"]
 
 [[policy.rule]]
 askers = ["owner"]
+receivers = ["lz49"]
 keys = ["release-signing", "image-archive", "commit-signing"]
 operations = ["generate", "rotate", "retire", "publish"]
 
@@ -275,9 +299,14 @@ operations = ["generate", "rotate", "retire", "publish"]
 
 [[policy.stream]]
 askers = ["agent-*", "job-images"]
+receivers = ["ga42", "gz44"]
 dialects = ["gpg"]
 nodes = ["gz44"]
 ```
+
+The examples return results to the node hosting each asker. Assume local grants
+and the isolated stream profile are configured. Only explicitly authorized clients
+may use the node identity. Nested signing also requires separate local consent.
 
 How requests are judged under it:
 
@@ -314,10 +343,10 @@ claims `release-signing`. `lz49` judges the request (first row), sends itself an
    approval is needed, the approvers of any matching rule will do.
 5. The performer checks its own custody permission before its rules, for every
    operation.
-6. Policy reads the asker, the key name, the operation or dialect, the performing node,
-   and the approvers. It has no conditions on input, description, or time.
-7. Names in policy are not checked against the fleet state; a name that matches nothing
-   allows nothing.
+6. Each grant covers the receiver as well as the operation. A carrier has no
+   automatic right to an answer.
+7. Unpinned custody requires enrolled nodes. Other dormant references grant nothing
+   until matched.
 8. An operation or dialect value this version does not know makes the statement
    unreadable, like an unknown field; other faults in a policy make it refused.
 9. The asking node's evaluation is the same procedure with no approvers, used as a

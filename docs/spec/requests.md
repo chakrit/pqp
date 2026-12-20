@@ -58,8 +58,12 @@ All fields are required, except as this table says:
 | `retire`   | name and version            | `gpg`, `ssh-keygen`      | `{}`                                       |
 | `publish`  | name and version            | `gpg`, `ssh-keygen`      | `{}`                                       |
 
-For a stream, `receiver` is the asking node: the output returns on the stream's own
-connection.
+For a stream, `receiver` is the asking node. For an approval it is the performer
+seeking consent. Only a nested sign or decrypt request adds the required `parent`
+field, the digest of the exact signed stream request bytes (without the envelope).
+The asker checks the live parent and authorizes the exact step before signing
+(`link.md`). The key performer checks that signature and its own receiver policy.
+A parent digest never confers permission. Record and display it with the step.
 
 ### Examples
 
@@ -198,9 +202,9 @@ For a step, a stream, or a management command from a front's session (`agent.md`
    plus `STEP_LIMIT` (`MANAGE_LIMIT` for `generate` and `rotate`), plus 5 seconds. A
    stream has no such wait (`link.md`).
 
-If connecting fails before the envelope was sent, the asking node goes back to step 2
-without that node, and builds and signs a new request. Once an envelope has been sent it
-is never sent again and nothing is retried: the operation may have happened.
+Only if no envelope bytes were sent may the asking node return to step 2 and
+exclude that node. From the first attempted transmission with uncertain delivery,
+report a lost reply as completion unknown. Never retry automatically.
 
 ## The performer's checks
 
@@ -222,9 +226,11 @@ and does not use up the `id`):
 | 8  | `id` is not in the single-use index                                              | `replayed`         |
 | 9  | The asker's signature counts ("Checking a signature by a name")                  | that procedure's   |
 
-A request whose `fleet.serial` is below this node's is judged under this node's newer
-state. After check 9 the node writes the `accepted` record entry and adds the `id` to
-the single-use index; nothing further happens until that entry is on disk.
+At check 5, refuse a matching but older position as `state-changed`. Apply the
+same position check to the inner request before approval. Check 8 is an early lookup.
+After check 9 the record writer atomically reserves the ID if still absent, otherwise
+rejects as `replayed`. It appends and syncs `accepted` before any effect. A failed
+write or sync stops dispatch until recovery. An invalid signature never reserves an ID.
 
 After the request is taken up (every result from here on is written as its `outcome`):
 
@@ -255,6 +261,27 @@ to reason codes as follows:
 | "this node needs a newer pqp" (`fleet.md`)                | `needs-upgrade`        |
 | The performer's serial is below the request's (`fleet.md`) | `fleet-behind`        |
 
+### Dispatch and release
+
+After any wait, check the current state before dispatch. Recheck enrollment and
+identity continuity, the original signature set, admission, custody, current
+version, receiver, approvals and policy. Recheck expiry before starting the
+operation. Keep the reservation. Refuse if the fleet position changed since
+acceptance (`state-changed`), a verified fork is unresolved (`fleet-fork`), or an
+unreadable statement is held (`needs-upgrade`). Never reuse consent for a new request.
+
+Before releasing an answer, enforce the same fleet and receiver checks, including
+the originally authorized receiver key. For key steps recheck custody and standing.
+For management use the authorized transition and its resulting state. Suppress
+release on change. Record whether execution started and whether its effect is
+known. Do not undo a committed effect or report that it never ran. If the node
+can no longer sign, record interruption locally and close without a reply.
+
+Stop active streams on fleet change, a verified fork or a held update. The same
+applies to outstanding local signing prompts. Discard pending output on cancellation.
+Already delivered bytes cannot be recalled. Never hold a lock while waiting for
+a person or an engine (`crate.md`).
+
 ## Reason codes
 
 Every refusal and failure anywhere in pqp carries one of these codes and a `detail`
@@ -270,6 +297,7 @@ the front's standard error (`agent.md`).
 | `needs-upgrade`         | performer      | refusal | The node holds a fleet statement it cannot read (`fleet.md`) |
 | `fleet-behind`          | performer      | refusal | The performer's fleet log serial is below the request's |
 | `fleet-fork`            | performer      | refusal | The two nodes hold different statements at one serial |
+| `state-changed`         | performer      | refusal | Authorization changed before dispatch or release       |
 | `expired`               | performer      | refusal | Past `expires`                                       |
 | `expires-too-far`       | performer      | refusal | `expires` is further ahead than `MAX_LIFETIME`       |
 | `replayed`              | performer      | refusal | The `id` was taken up before                         |
@@ -295,7 +323,7 @@ the front's standard error (`agent.md`).
 | `step-invalid`          | either         | refusal | The input is not a valid step or parameter set for the request's key and operation |
 | `command-not-allowed`   | performer      | refusal | A stream's command line has an argument off the adapter's list |
 | `policy-denied`         | either         | refusal | No policy rule allows it                             |
-| `stream-denied`         | either         | refusal | No policy stream entry allows it                     |
+| `stream-denied`         | either         | refusal | Policy, isolation or capacity disallows the stream     |
 | `approval-invalid`      | performer      | refusal | An attached approval does not count                  |
 | `no-approver`           | performer      | refusal | No node can give the approval policy asks for        |
 | `approval-denied`       | performer, approver | refusal | The owner said no                               |
@@ -342,16 +370,16 @@ At the performer P, for a request R:
    - the input is a well-formed envelope within the limits, and its request is well
      formed;
    - the inner request's `performer` is P, the node that asks;
-   - the inner request is not past its `expires`;
+   - the inner request has the current fleet position and has not expired;
    - the inner asker's signature counts, checked by A itself;
    - A's own judging of the inner request (`policy.md`, with P as the performing node
      and the inner envelope's counting approvers) gives Approval needed, carrying this
      key name.
    The last failing: `approve-not-required`. Any other failing: `approve-invalid`.
 5. A performs: with no approval surface attached, `no-surface`. Otherwise it puts the
-   inner request before every attached surface (`agent.md`, "Approval", owns the
+   inner request before the authorized owner surface (`agent.md`, "Approval", owns the
    messages). A surface must show the owner, from the inner request:
-   - the asker's name; the operation; the key name, version, and algorithm label; the
+   - the asker's name, operation, parent if present, key and version when present, label,
      performer and the receiver; the expiry;
    - `description`, labelled as the asker's own claim, not checked by pqp;
    - for a key step, the SHA-256 of the input, since the step's bytes mean nothing to a
@@ -388,7 +416,12 @@ with the performer's node key, kind `outcome`.
 | `reason`    | enum   | yes         | Empty for `done`; otherwise a reason code                 |
 | `detail`    | string | yes         | For people: which check, which rule, which node; at most 512 bytes; never secret material; may be empty |
 | `answer`    | digest | when sealed | SHA-256 of the sealed answer bytes                        |
-| `exit`      | object | streams     | The engine's own exit: `{"code": <integer>}` or `{"signal": <integer>}` |
+| `exit`      | object | stream done | The engine's own exit: `{"code": <integer>}` or `{"signal": <integer>}` |
+
+Require `exit` only for a completed stream with observed process exit. Omit it on
+refusal, failed start or cutoff. A failed start is `engine-failed`. If release is
+withheld after dispatch, use `failed` with `state-changed` and no answer, overriding
+the usual refusal classification. The caller treats the effect as uncertain.
 
 `status` follows the reason's kind: a refusal is `refused`; `engine-failed`,
 `engine-timeout`, and `cut-off` are `failed`. For a stream, `done` means the engine ran
@@ -456,7 +489,10 @@ is sealed, secret or not, so there is one path.
 1. Check the reply: the outcome's signature counts as `node/<performer>`; `request`
    equals the digest of the bytes it sent; `performer` equals the request's; when
    `answer` is present, its SHA-256 equals the outcome's `answer` and the seal opens.
-   Any failing: `answer-invalid`.
+   Require the outcome ID to match. Require exactly the answer fields for the case
+   above and delivery path. Check current performer and receiver enrollment and
+   policy before opening. Give the result only to the initiating session and its
+   waiting tool. Discard it when that session ends. Any failure: `answer-invalid`.
 2. Then, by outcome:
 
 | Outcome                         | The asking node                                              |
@@ -464,7 +500,7 @@ is sealed, secret or not, so there is one path.
 | `done`                          | Hands the opened answer to the adapter, which gives it to the tool |
 | `failed`, `engine-failed`       | Hands the opened answer to the adapter as the engine's own error |
 | `refused`, any code             | Has the adapter give the tool its "refused" error; writes code and detail to the front |
-| `failed`, `engine-timeout` or `cut-off` | Has the adapter give the tool its "unavailable" error; writes code and detail to the front |
+| `failed`, `engine-timeout`, `state-changed` or `cut-off` | Report unavailable and uncertain completion to the front |
 | No reply: `cut-off`, `timed-out`, `answer-invalid` | The same as the row above                 |
 
 ## The record
@@ -489,9 +525,14 @@ Order of effects for a request that is taken up: `accepted` is on disk; the chec
 stops in between leaves an `accepted` entry with no `outcome`. Nothing closes it later;
 it reads as interrupted, and the operation may or may not have reached the engine.
 
-A stream writes `accepted` when it opens and `outcome` when it ends. It ends in one of
-two ways: the engine exits (`done`, with `exit`), or the connection is lost first, in
-which case the serving node stops the engine and writes `failed` with `cut-off`.
+A stream records acceptance at the same point as any request. Record a refusal
+before admission, failed start, observed exit or cutoff separately. On loss of
+transport or forced closure, stop the engine and record `failed` with `cut-off`.
+
+Restrict record reads to administration. Keep envelopes out of diagnostics. Include
+the deciding fleet position and dispatch status in each outcome record. A partial
+tail, missing durable acceptance or uncertain sync blocks service pending recovery.
+Never skip damaged entries or silently reset replay state.
 
 **Single use.** The index is the set of `id`s of `accepted` entries whose request is
 not yet past `expires` plus `CLOCK_SKEW`. At start `pqp-agent` reads the record files of
@@ -520,8 +561,8 @@ node's user; it is evidence of what the node did, not proof against that user.
 
 1. A request names the fleet log position as a serial and the digest at that serial, so
    a fork between two nodes is detected at the first request.
-2. `expires` governs when a request may be taken up, not how long performing may take.
-   Performing has its own limits.
+2. Check expiry at acceptance and before dispatch, using the same skew allowance.
+   Once started, the engine has its own limits.
 3. An `id` is used up when the asker's signature has counted, not before, so a node that
    sends a bad copy cannot spend someone else's `id`.
 4. Failures before that point are recorded as `rejected`, apart from the entries that

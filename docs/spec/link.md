@@ -20,7 +20,11 @@ envelope, the outcome, and the reason codes are `requests.md`'s; the custody cla
 | `OPEN_LIMIT`       | 2 s              | The first conversation message after identity                 |
 | `ALIVE_EVERY`      | 5 s              | How long an end may write nothing before it writes `alive`    |
 | `IDLE_LIMIT`       | 15 s             | Three missed `alive`s                                         |
-| `NESTED_SIGN_LIMIT`| 10 s             | The front's 5 s to sign (`agent.md`) and the way there and back |
+| `NESTED_SIGN_LIMIT`| 10 s             | Includes local authorization, signing and the round trip     |
+| `EXCHANGE_MAX`     | 64 requests      | Bound pre-identity lookups and transfers per connection       |
+| `STREAMS_MAX`      | 16               | Concurrent streams per serving node, including local streams  |
+| `ASKER_STREAMS_MAX` | 2                | Capacity for a transfer alongside an interactive session      |
+| `STREAM_DISK_MAX`  | 1 GiB            | Per stream for staged files. Larger jobs use standard input   |
 | `ADVERT_EVERY`     | 30 s             | A change is announced at once; this is only the heartbeat that lets `ADVERT_EXPIRY` notice a stopped node within 90 s |
 | `ADVERT_EXPIRY`    | 90 s             | Three periods: one lost advertisement and 30 s of clock difference are survived |
 | `RETRY_FIRST`      | 1 s              | First wait before dialing a peer again                        |
@@ -53,8 +57,15 @@ two units, and a scheme in front of the address to choose it. None is designed.
 To reach a node, its addresses are tried in the order its advertisement lists them; the
 first that connects is used.
 
-A listener holds at most `UNIDENTIFIED_MAX` connections that have not completed
-identity. A connection beyond that is accepted and closed at once.
+A node holds at most `UNIDENTIFIED_MAX` connections that have not completed
+identity. A connection beyond that is closed at once, before starting a worker.
+
+Reserve one of those slots for an outbound fleet catch-up. During fleet exchange
+each side counts `digest` and `fetch` requests in both directions. At `EXCHANGE_MAX`
+allow completion with `done`, but close before processing another lookup or transfer.
+Resume catch-up on a fresh connection from the last verified append. Redial
+automatically only after a verified append. On exhausting this budget while
+looking for a fork, report unresolved divergence and admit no conversation.
 
 ## The connection
 
@@ -161,7 +172,7 @@ before closing. It is for the other end's diagnostics and changes nothing.
 |----------------|------------------------------------------------------------------------|
 | `diverged`     | The two fleet logs have diverged                                       |
 | `fetch-failed` | A fetched statement was refused, or was not given                      |
-| `moved`        | The other end's position changed during the exchange; dial again       |
+| `moved`        | A fleet position changed. A fresh connection needs a new exchange     |
 | `unenrolled`   | This end is not an enrolled node and cannot identify itself            |
 | `unprotected`  | This end's fleet state bans both halves of the key agreement (`shipped-algorithms.md`) |
 | `finished`     | The initiator only wanted the fleet exchange                           |
@@ -219,9 +230,10 @@ Procedure:
 Each wait for a reply is bounded by `EXCHANGE_STEP`. Only a statement that was fetched
 and passed every check moves a node; a position that is merely claimed changes nothing.
 
-An end that holds an unreadable statement goes on to identity and may gossip and ask. It
-performs nothing (`fleet.md`), and it identifies the other end by its own older state,
-which fails closed if the other's keys changed in what it cannot read.
+An end holding an unreadable statement or an unresolved verified fork stops after
+exchange. It sends `leave` with `finished` and closes. A peer seeing `done` with
+`held` likewise closes after exchange. Until recovery (`fleet.md`), allow only
+fleet exchange, with no identity, gossip, requests, deliveries or streams.
 
 An end whose fleet state bans both halves of the key agreement sends `leave` with
 `unprotected` after a successful exchange and closes.
@@ -261,6 +273,12 @@ checks, and closes on any failure:
 3. For an initiator that dialed in order to reach a particular node: `node` is that
    node.
 
+Pin each connection to the local fleet position at exchange completion. At any
+change of that position, a newly held statement or a verified fork, close all
+connections in identity or conversation before any further application traffic.
+Cancel pending work as in `requests.md`, "Dispatch and release". No connection
+inherits authorization at the new position. A fresh fleet exchange remains possible.
+
 From here the connection is between two named nodes. Everything said on it is known to
 come from that node and to be readable by no one else.
 
@@ -279,21 +297,13 @@ Long-lived. Carries advertisements and news of the fleet log between two peers.
 | initiator first      | `{"type":"gossip"}`                                 | Opens                             |
 | responder            | `{"type":"gossip"}`                                 | Agrees                            |
 | either, any time     | `{"type":"advert","advert":B,"signatures":[…]}`     | An advertisement ("Advertisements") |
-| either, any time     | `{"type":"position","serial":N,"digest":D}`         | The sender's fleet log position changed |
 
 After opening, each end sends every advertisement in its table, its own first. From then
 on it sends an advertisement whenever "Gossip" below says to.
 
-A `position` with a serial above the reader's own is a hint. The reader closes this
-connection and dials the peer again; the fleet exchange of the new connection brings the
-statements, and the new connection reopens `gossip`. A `position` at or below the
-reader's is ignored.
-
-**A hint is followed once.** A node keeps, per peer, the last position it tried to reach
-through that peer. A hint naming that same position again is ignored. So a node that
-holds a statement it cannot read, or whose log has diverged from a peer's, redials once
-for each new position the peer reaches and not in a loop. The same rule covers the
-advertisement hint under "The advertisement table".
+**An advertisement hint is followed once.** A node keeps, per peer, the last
+position it tried to reach through that peer. Ignore a repeated hint naming that
+same position. See "The advertisement table".
 
 A gossip connection that ends is dialed again by its initiator ("Gossip").
 
@@ -308,8 +318,8 @@ One request, one reply.
 | performer  | `{"type":"reply","outcome":B,"signatures":[…],"answer":B}` | The reply (`requests.md`, "The outcome"); `answer` is absent when there is none or it goes to another receiver. The performer then closes |
 
 The initiator must have identified the other end as the request's `performer` (identity
-check 3). The performer runs `requests.md`, "The performer's checks", and always
-replies, with a refusal as readily as with a result.
+check 3). The performer runs `requests.md`, "The performer's checks", and replies
+even on refusal while the connection and its signing authority remain valid.
 
 The asking `pqp-agent` passes each `waiting` to the front (`agent.md`, "`session`"), so
 a person sees where an approval or a touch is awaited. How long the asking node waits
@@ -367,9 +377,9 @@ Messages:
 | serving, last      | `{"type":"reply","outcome":B,"signatures":[…]}`      | The signed outcome. The serving node then closes |
 
 `sign`, `signed`, and `unsigned` are the messages of the same names on the control
-socket (`agent.md`, "`session`"), field for field. Every message and data frame of this
-conversation passes between the control socket and the connection unchanged, so that a
-front speaks to the serving node through its `pqp-agent` frame for frame.
+socket (`agent.md`, "`session`"), field for field. The asking node mediates nested
+signing as described below. It forwards the other stream frames unchanged after
+checking their direction, state and limits.
 
 The serving node:
 
@@ -377,7 +387,10 @@ The serving node:
    stream policy (`policy.md`, "Judging a stream") and the adapter's check of the
    command line (`engines.md`, duty 8). On a failure it sends `reply` with the refusal
    and closes.
-2. Sends `accepted`.
+2. Checks that the isolated tool environment (`engines.md`) is available. Reserves
+   a stream slot against both `STREAMS_MAX` and `ASKER_STREAMS_MAX` atomically.
+   With no environment or slot, refuse with `stream-denied`. Otherwise send
+   `accepted`. Release both reservations on every exit after cleanup.
 3. Receives every input file in full, each as data frames ended by `close`, into a
    directory it creates for this stream alone. The tool is given those paths; no path
    from the caller is ever opened on the serving node.
@@ -418,24 +431,42 @@ to the tool.
 **Files are stored, standard streams are not.** An input or output file exists on the
 serving node's disk for the life of the stream. Standard input and output pass straight
 through and are never stored; a caller who wants nothing at rest on the serving node
-uses them.
+uses them. Count staged file bytes across channels before writing. Above
+`STREAM_DISK_MAX`, stop the transfer and follow the cut-off path.
 
 **Nothing is buffered without bound.** Each end reads from the connection only as fast
 as it can hand on what it read, and the two directions are copied independently, so a
 slow reader slows the writer through TCP itself. There are no credit messages.
 
-**A private-key step on the serving node.** When the tool, running for the stream,
-sends a private-key step to the serving node's `pqp-agent`, that node builds a request
-for it as any asking node does (`requests.md`, "The asking node") with two differences:
-the `asker` is the stream's asker, and the asker's signature is obtained by sending
-`sign` down the stream. The asking `pqp-agent` signs, or has its front sign, only when
-the bytes are the signed bytes of a well-formed request whose `asker` is the stream's
-asker, whose `receiver` is the serving node, and whose `operation` is `sign` or
-`decrypt`; otherwise it answers `unsigned`. The serving node waits `NESTED_SIGN_LIMIT`,
-then fails the step with `asker-signing-failed`. The request then goes to its own
-performer and is judged there like any other. While a stream is open, its serving node
-can therefore obtain any key step the asker's own policy allows; that node already sees
-the stream's plain data.
+**A private-key step on the serving node.** Serving a stream grants no authority
+to sign a request. For each step the serving node builds a fresh request as in
+`requests.md`, "The asking node", and sends its exact signed bytes in `sign`.
+Only one such decision may be pending per stream. The asking node checks:
+
+1. The stream was accepted and is still active. The bytes are a well-formed
+   request of kind `request`. Its `parent` is the digest of this stream's original
+   request bytes, its asker is the stream's asker and its receiver is this
+   authenticated serving node.
+2. A `gpg` stream requests only `gpg-agent` signing or decryption. An `ssh`
+   stream requests only `ssh-agent` signing. The request is fresh and current
+   policy permits the proposed performer, key operation and receiver, possibly
+   subject to approval.
+3. The local asker explicitly authorizes this exact request once (`agent.md`).
+   This applies to node askers too. Never use a decision from the remote terminal
+   or infer consent from the command line. The asker cannot verify from the
+   digest alone that a step came from the intended tool.
+
+Only then, while the stream remains active, return the asker's signatures over
+those bytes. Otherwise answer `unsigned`. On refusal or `NESTED_SIGN_LIMIT` the
+serving node fails the step with `asker-signing-failed` and discards late answers.
+The key performer runs all ordinary checks, including its own approval requirement.
+Closing the stream cancels pending decisions. A request already signed remains
+subject to its own expiry and single-use check.
+
+**Revocation.** Either end terminates the stream and pending signing immediately
+on a change of fleet position, a held statement, a verified fork or loss of the
+isolated tool environment. Stop the tool and clean up as for a cut-off. These
+rules also apply to in-memory streams. A new stream requires a new request.
 
 **The end.** A stream's result is the `reply`. A connection that ends before `reply` is
 a failure and never a result, whatever was received: the asking side reports `cut-off`
@@ -465,6 +496,7 @@ An `engines` object, from the adapter's inventory (`engines.md`, duty 6):
 |--------------|-----------------|----------------------------------------------------------------|
 | `kind`       | string          | The engine kind: `gpg`, `openssh`                              |
 | `data`       | string or null  | The data side's tool version as the tool prints it; null when the node has no data side of this kind |
+| `stream`     | boolean         | An isolated serving profile is available for this dialect      |
 | `keys`       | string or null  | The same for the key side                                      |
 | `algorithms` | array           | The tool's own algorithm names it can generate or use, at most 256, each at most 64 bytes |
 
@@ -477,8 +509,8 @@ An `engines` object, from the adapter's inventory (`engines.md`, duty 6):
   "addresses": ["lz49.meerkat-banded.ts.net:8443"],
   "surface": true,
   "engines": [
-    {"kind": "gpg", "data": "2.5.25", "keys": "2.5.25", "algorithms": ["ed25519", "cv25519", "rsa4096"]},
-    {"kind": "openssh", "data": "10.6p2", "keys": null, "algorithms": ["ssh-ed25519", "ssh-rsa"]}
+    {"kind": "gpg", "data": "2.5.25", "stream": true, "keys": "2.5.25", "algorithms": ["ed25519", "cv25519", "rsa4096"]},
+    {"kind": "openssh", "data": "10.6p2", "stream": false, "keys": null, "algorithms": ["ssh-ed25519", "ssh-rsa"]}
   ],
   "custody": [
     {"key": "personal-signing", "version": "3f9a2c41d07be6a85c1e9d2f44b0a7c3",
@@ -519,8 +551,9 @@ An accepted advertisement replaces the one held for that node.
 ### The advertisement table
 
 The table holds, for each node, the latest accepted advertisement, and this node's own.
-It is the single source for routing, for the custody table and the key report
-(`keys.md`), and for `pqp-agent nodes` and `pqp-agent engines` (`agent.md`).
+It supplies reachability for routing, the custody table and the key report
+(`keys.md`), and inventory for `pqp-agent nodes` and `pqp-agent engines` (`agent.md`).
+The writer's durable log determines succession independently of reachability.
 
 - An entry is removed when its `issued` is more than `ADVERT_EXPIRY` old. A node that
   stops is gone from every table within that time.
@@ -541,9 +574,8 @@ name any nodes; a fleet is connected when the peer links join all its nodes.
   first for its node, is sent on to every gossip connection except the one it arrived
   on. One that was dropped is not sent on. Step 5 above is what stops it circulating.
 - **A node's own.** Each new advertisement of its own goes to every gossip connection.
-- **The fleet log.** When a node appends a statement it sends `position` on every gossip
-  connection. Each peer that is behind redials, fetches, appends, and tells its own
-  peers the same way.
+- **The fleet log.** When a node appends a statement it closes existing gossip
+  connections with `moved`. Their initiators redial and catch up during exchange.
 - **Peers.** When a gossip connection this node dialed ends or cannot be made, it dials
   again after `RETRY_FIRST`, doubling the wait each time up to `RETRY_MAX`, and back to
   `RETRY_FIRST` after a connection that reached the conversation. Two nodes that each
@@ -565,7 +597,8 @@ asker, the key name, the version, and the operation:
 1. Take the nodes with an accepted claim of that version (`keys.md`, "Accepting a
    claim").
 2. Keep those whose claim the operation can use (`keys.md`, "Current version", the table
-   of what each operation needs).
+   of what each operation needs). For an unpinned name, only its designated writer
+   can sign or rotate. Never substitute another copy when the writer is absent.
 3. Keep those for which policy, run as a prediction with that node as performer, does
    not say Refused (`policy.md`, "What the asking node uses policy for").
 4. Order them.
@@ -573,7 +606,7 @@ asker, the key name, the version, and the operation:
 **For a stream**, given the asker and the dialect:
 
 1. Take the nodes whose advertisement has an `engines` entry of the dialect's engine
-   kind with a `data` side.
+   kind with a `data` side and `stream` true. This is a routing hint only.
 2. Keep those for which the stream policy, as a prediction, does not say Refused.
 3. Order them.
 
@@ -590,8 +623,7 @@ versions):
 **For a `generate`**, given the asker, the new key name, the engine kind, and the
 algorithm label:
 
-1. Take the nodes that a custody permission lets hold the name (`policy.md`,
-   "`[[policy.custody]]`").
+1. Take only the designated writer of the unpinned name (`keys.md`).
 2. Keep those whose advertisement has an `engines` entry of that kind with a `keys`
    side, and whose `algorithms` there include a tool name that this node's fleet state
    maps to the label for that kind (`fleet.md`, "`[[algorithm]]`").
@@ -604,9 +636,10 @@ condition (`requests.md`, "The asking node", step 2, and the table under check 1
 otherwise it is `no-performer`, and the detail names the step that removed them.
 
 **A candidate that cannot be reached.** If the connection fails at any point before the
-`request` or `stream` message is written, the asking node takes the next candidate and
-builds and signs a new request for it (`requests.md`). When the list is used up:
-`unreachable`. Once that message is written, nothing is tried again.
+`request` or `stream` message begins transmission, the asking node takes the next
+candidate and builds and signs a new request for it (`requests.md`). When the list is used up:
+`unreachable`. If any byte may have been sent, report uncertain completion on
+lost transport and never retry.
 
 ### A node performing its own request
 
@@ -624,14 +657,13 @@ identity are absent, since a node need not prove itself to itself.
 2. A connection has no version negotiation. `PROTOCOL` is 1 and any other value closes.
 3. Each protected frame's length is its associated data, so a frame cannot be cut short
    or extended without failing to open.
-4. An unidentified peer may make a node buffer at most 65,536 bytes per frame, and a
-   node holds at most 64 unidentified connections.
+4. Before identity the frame limit is 65,536 bytes except for a requested statement.
+   Bound concurrent connections and exchange work under "Links".
 5. The fleet exchange is driven by the end that is behind, one question at a time. The
    end that is ahead only answers.
 6. On a divergence, the end that fetches walks back to the last common statement and
    fetches the first differing one as evidence of the fork before leaving.
-7. A node stuck on a statement it cannot read still connects, with `held`, so that it
-   can keep asking and gossiping as `fleet.md` says it does.
+7. A held statement or verified unresolved fork permits fleet exchange only.
 8. A node that learns from gossip that it is behind redials the peer; statements move
    only in the fleet exchange, so there is one path for them.
 9. `leave` names the reason an end closes, for diagnostics only.
@@ -643,8 +675,8 @@ identity are absent, since a node need not prove itself to itself.
     life, input files are sent whole before the tool starts, and output files after it
     exits. Standard input and output are never stored.
 13. A stream has no flow-control messages; TCP holds back a fast writer.
-14. The asking `pqp-agent` signs a step that arose on the serving node only for `sign`
-    and `decrypt`, addressed back to that serving node.
+14. Each nested step needs the asker's fresh local authorization and a signed
+    reference to the active stream. Admission alone grants no key use.
 15. A stream may run its tool on a pseudo-terminal, asked for in the signed request.
     The caller's terminal is raw, so keys reach the tool as bytes; window size travels
     as `resize`; there is no message for signals; ending the connection stops the tool.

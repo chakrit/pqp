@@ -35,6 +35,7 @@ key-dir      = "~/.local/state/pqp-keys/ssh"
 | `program-dir`  | path | yes, when the table exists  | The directory holding `ssh`, `ssh-keygen`, and `ssh-add` of one OpenSSH installation |
 | `agent-socket` | path | no; together with `key-dir` | The Unix socket of the real `ssh-agent` that holds this node's keys |
 | `key-dir`      | path | no; together with `agent-socket` | The directory where private key files that pqp generates are kept |
+| `destinations` | list of tables | no | Exact `host`, integer `port` and `user` triples for streams, using the stream argument grammar. Empty or absent disables serving |
 
 A leading `~/` is the home directory of the user running `pqp-agent`; nothing else is
 expanded.
@@ -42,7 +43,7 @@ expanded.
 | What is absent                  | The node then                                                    |
 |---------------------------------|------------------------------------------------------------------|
 | The whole table                 | Has no OpenSSH engine. It serves no OpenSSH tool socket, cannot make or check the `sshsig` form, cannot serve `ssh` streams, and `pqssh` on it always streams |
-| `agent-socket` and `key-dir`    | Has the data side only. It asks, serves streams, and makes and checks `sshsig`; it holds no key of the `ssh-agent` dialect |
+| `agent-socket` and `key-dir`    | Has the data side only. It asks, can serve authorized streams, and makes and checks `sshsig`. It holds no key of the `ssh-agent` dialect |
 
 `pqp-agent run` stops at start when: the table exists without `program-dir`; one of the
 three programs is missing from `program-dir` or not executable; exactly one of
@@ -69,9 +70,9 @@ operator:
    --handle HANDLE` (`keys.md`), where `HANDLE` is the base64 field of the key's line in
    `ssh-add -L`.
 
-For a node that serves `ssh` streams, the operator also keeps the serving user's
-`~/.ssh/known_hosts` (or the system-wide file) filled with the hosts streams may reach;
-a stream never adds a host key.
+For a node serving `ssh` streams the operator supplies an isolated profile
+(`engines.md`) with a read-only known hosts file and an explicit list of allowed
+host, port and remote user triples. A stream never adds a host key.
 
 ## Handles, public parts, algorithm names
 
@@ -119,7 +120,10 @@ their locations and lifetimes):
 | Per session | The session's asker      | The `ssh` that `pqssh` runs; the `ssh` a node runs to serve a stream |
 | Standing    | The node (`node/<name>`) | Programs run without a front: `ssh-keygen -Y sign`, `git` with SSH-format signing, `ssh` with `SSH_AUTH_SOCK` set by hand, `sshd` with `HostKeyAgent` |
 
-Both behave identically apart from the asker. They hold no key and accept none.
+Bind the standing socket only with `local.allow-node = true`. Expose it only to
+workloads explicitly granted the node role
+(`agent.md`). A per-session socket is private to its session. On session end
+close existing connections and remove the socket. Neither socket holds a key.
 
 ### Framing and limits
 
@@ -132,7 +136,7 @@ contents. The server:
 - accepts `length` from 1 to 262,144, the limit the real `ssh-agent` and OpenSSH's
   clients use; on `length` 0 or above the limit it closes the connection without a
   reply;
-- keeps a connection open until the client closes it.
+- keeps a connection open until the client closes it or its session ends.
 
 ### Messages
 
@@ -225,8 +229,9 @@ Both are the tool's own messages with their framing, byte for byte.
 - **Input.** Zero to sixteen `session-bind@openssh.com` extension messages in the order
   the tool sent them, then exactly one signing request. Each message keeps its 4-byte
   length, type byte, and contents. The whole input is at most `INPUT_MAX`
-  (`requests.md`), which is also the largest single message the protocol's programs
-  accept.
+  (`requests.md`), counting every header and binding. Without bindings the largest
+  signing body is 262,140 bytes. Subtract each complete framed binding from that
+  budget. A larger legal socket message is refused as in "Making a step".
 - **Output.** One reply message from the real `ssh-agent`, with its 4-byte length, type
   byte, and contents: a signing response (14) or a failure (5).
 
@@ -266,7 +271,8 @@ these. A failure refuses the request with `step-invalid`, before policy is consu
 (`requests.md`, check 14):
 
 1. The operation is `sign`.
-2. The input splits into whole messages with nothing left over, each `length` from 1 to
+2. The input fits `INPUT_MAX` and splits into whole messages with no trailing bytes,
+   each `length` from 1 to
    262,144.
 3. Every message but the last has type 27 and the extension name
    `session-bind@openssh.com`, and there are at most sixteen of them.
@@ -515,7 +521,11 @@ pqp's refusals and failures from `ssh`'s.
 The serving node runs `ssh` for a caller on another node. It never hands the caller's
 arguments to `ssh` as they came. It parses them against the list, refuses the request
 with `command-not-allowed` (before policy is consulted; `requests.md`, check 14) on
-anything not listed, and builds a new command line:
+anything not listed, and builds a new command line. Resolve the effective user,
+host and port (default 22) once. Refuse duplicate user or port specifications.
+Require an exact match in this serving identity's isolated profile. Restrict
+outbound connections to the approved endpoint and expose only its pinned host
+keys to the child. No other user or system host database is available.
 
 ```
 <program-dir>/ssh -F none -o IdentityAgent=<stream socket> -o IdentityFile=none
@@ -672,9 +682,9 @@ program are captured by the test from the versions under test, not taken from th
 
 ## Limits
 
-- A caller allowed to stream `ssh` to a node can reach, from that node, any host its
-  known hosts list, as any remote user, with the keys the caller may sign with. Policy
-  decides who may stream to a node, not where the stream goes from there.
+- The serving profile limits destinations and remote accounts. The remote account
+  determines which commands can run there. Each nested signature needs explicit
+  authorization on the asking side (`link.md`).
 - In the stream shape the caller's own `ssh` configuration, host aliases, and known
   hosts play no part; the serving node's known hosts decide which servers are trusted.
 - pqp does not read a signing request's flags or data, so it cannot tell an RSA

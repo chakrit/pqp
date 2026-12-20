@@ -28,8 +28,8 @@ migrate procedure, and the key report. Requests, reason codes, and the record ar
 - A pinned key's versions are listed in the fleet log, each with its `handle` written
   out beside its `public` (`fleet.md`, "`[[key]]`"). The operator copies the handle from
   the tool; nothing derives it from the public part. The identifier is computed from
-  that handle like any other, so a custody claim for a pinned name matches a pinned
-  version by identifier.
+  that handle like any other. Look it up by identifier and check the full pin
+  as described in "Accepting a claim".
 - A pinned name has at most one version under any one algorithm (`fleet.md`, "Rules
   that hold for every name"). A name that is not pinned may have several: rotating to a
   new key under the same algorithm is ordinary.
@@ -52,6 +52,7 @@ advertisement and how it is signed). A claim is one JSON object:
 | `state`          | enum   | yes      | `ready`: the engine can use the key now. `absent`: the node has the name on its custody log but the engine does not have the key now |
 | `created`        | time   | yes      | When this node first had the version (see "Custody log") |
 | `retired`        | time   | no       | Present when this node has retired the version        |
+| `current`        | bool   | no       | Only the writer sets this, to true for its current unpinned version |
 
 A claim does not carry an algorithm label. Every node derives the label itself from its
 own fleet state: for a pinned name, the label the fleet log gives that version; for any
@@ -67,7 +68,8 @@ of `dialect` (`fleet.md`), or none.
   "public": "mDMEZ1rJ2BYJKwYBBAHaRw8BAQdA…",
   "tool-algorithm": "ed25519",
   "state": "ready",
-  "created": "2026-12-12T15:04:05Z"
+  "created": "2026-12-12T15:04:05Z",
+  "current": true
 }
 ```
 
@@ -81,8 +83,12 @@ including its own. For a claim from node N, in this order:
    the decoded `handle`. Otherwise the claim is ignored as `malformed`.
 2. **Permitted holder.** A `[[policy.custody]]` entry for `key` lists N (`policy.md`).
    Otherwise the claim is ignored as `holder-not-permitted`.
+   Reject a `current` field as `malformed` unless it is true on an unretired claim
+   by that unpinned name's writer. If the writer marks several claims for one
+   name, ignore them all as malformed. Never infer a replacement.
 3. **Pinned name.** When the fleet log pins `key`: `version` is one of the pinned
-   versions, and `dialect` is the key-step dialect of the engine kind of that version's
+   versions, its decoded handle and public bytes match that pin exactly, and
+   `dialect` is the key-step dialect of the engine kind of that version's
    form (`ssh-agent` for `sshsig`, `gpg-agent` for `openpgp`). Otherwise the claim is
    ignored as `not-pinned`.
 4. **One name per handle.** No other accepted claim has the same `version` under a
@@ -109,9 +115,23 @@ among its accepted claims.
 
 ### Current version
 
-The **current version** of a name is the live version with the latest creation time;
-when two are equal, the one whose identifier sorts first. A name with no live version
-has no current version.
+For each unpinned name, the first node in its custody permission is its **writer**.
+Only that node establishes the name, rotates it and signs with it. Other holders
+can decrypt, publish and retire their local copies. Every operation still needs
+its own authorization. Being the writer grants no permission to ask.
+
+The writer's custody log determines the **current version**. Replay additions in
+append order. The first adoption or generation establishes the name. Each rotation
+replaces its named predecessor. Retiring the latest addition leaves no current
+version. Never walk back to an older version, even after restart, a ban, loss of a
+card, a clock change or expiry of an advertisement. Rotate before retiring the
+current version to keep using the name.
+
+The writer advertises the current version even if absent or banned. Other nodes
+use that mark only to predict routing. Without it they have no signing or rotation
+candidate. For pinned names, use the first allowed version in fleet statement
+order as current for ordinary signing. Approval and mesh signatures still follow
+the fleet's rule for all allowed versions.
 
 What each operation needs from the custody table:
 
@@ -120,13 +140,20 @@ What each operation needs from the custody table:
 | `sign`               | The name's current version; `usable` at the performer            |
 | `decrypt`, `publish` | Live; `usable` at the performer                                  |
 | `approve`            | A pinned version whose label is allowed; `usable` at the performer |
-| `rotate`             | The name's newest unretired version by creation time, whatever its label; on the performer's custody log, not retired |
+| `rotate`             | Current at the writer, whatever its label                         |
 | `retire`             | On the performer's custody log, not retired, whatever its label  |
 
-So a rotated key stops signing as soon as the holder of the old version learns of the
-new one, and keeps decrypting until it is retired. `rotate` and `retire` are the two
-operations a version under a banned algorithm still accepts; they are how a fleet leaves
-that algorithm.
+Serialize local operations on a name with its custody changes. After approval and
+before dispatch, under the same lock, repeat the checks on the latest log, fleet
+state and inventory. Reject a non-writer asked to sign, generate or rotate an
+unpinned key (`holder-not-permitted`), a retired version (`key-retired`), or an
+older signing or rotation target (`version-superseded`). Reserve the name through
+the engine call and durable append, releasing the lock during I/O. Changes to fleet
+authority still take effect immediately. Concurrent rotations of the same
+predecessor can commit only once. No advertisement can authorize a step.
+
+An older version can still decrypt until retired locally or banned. Only
+`rotate` and `retire` accept an old version under a banned algorithm.
 
 ### From a handle to a version
 
@@ -170,6 +197,25 @@ Invariants, checked before every append; a violating append is refused:
   another `key`.
 - `retired` names a version this log added and has not yet retired.
 - Nothing un-retires a version.
+- At the writer, an unpinned name's first addition has no predecessor. Every
+  later addition is a rotation whose `previous` equals the current version.
+  A missing current version after retirement forbids another addition.
+
+### Recovery and writer changes
+
+Replay and validate these invariants before serving. Stop on an incomplete line,
+inconsistent history or failed sync. A known loss or rollback of history disables
+the affected names. Never reconstruct history from engine inventory or gossip.
+
+Changing the writer requires an offline handoff. Stop the old writer and prevent
+it from serving again under its old policy. Transfer and verify the complete
+ordered log for this name, including retirements, before the fleet changes its
+writer. Use a destination with no local history for that name. The operator
+provisions the key separately. Start serving only after validating the transferred
+history and the new fleet statement. If the old writer cannot be stopped or
+the history cannot be established, use a new name. There is no automatic failover.
+This trusts the operator and durable storage. Local replay alone cannot detect a
+restored, internally consistent prefix of the log.
 
 ### Deriving the node's own claims
 
@@ -179,6 +225,7 @@ re-issues its advertisement:
 
 1. Read the log in order. Each added version becomes an entry with `created` equal to
    the adding line's `at`; a `retired` line sets the entry's `retired` to its `at`.
+   Mark the current unpinned version as above only on its writer.
 2. Take inventory from each adapter that has a key side. Match inventory keys to
    entries by `dialect` and `handle`.
 3. An entry with a matching inventory key that the adapter reports usable is `ready`,
@@ -202,12 +249,16 @@ running `pqp-agent` does the work:
 1. Take inventory from that engine kind's adapter and find the key with that handle.
    Not found: fail.
 2. Compute the version. Check that the fleet state's custody permissions let this node
-   hold the name, and, for a pinned name, that the version is pinned. Either failing:
+   hold the name, and, for a pinned name, that the full claim matches the pin. Either failing:
    fail, naming the fleet statement that would be needed. Adopting is refused instead
    of producing a claim every other node would ignore.
-3. Append `adopted` to the custody log (the invariants refuse a handle that is already
+3. For an unpinned name, the writer can adopt only its first version. A replica
+   needs an accepted, unretired writer claim matching the name, version, dialect,
+   handle, public part and tool algorithm exactly. A replica adoption cannot
+   establish a name or change its current version.
+4. Append `adopted` to the custody log (the invariants refuse a handle that is already
    under another name, and a second adoption).
-4. Re-derive claims and re-issue the advertisement.
+5. Re-derive claims and re-issue the advertisement.
 
 ## Management verbs
 
@@ -227,11 +278,11 @@ Creates the first version of a name.
 
 - **Request.** `key.name` is the new name; `key.version` is absent. Input:
   `{"algorithm": "<label>"}`.
-- **Routing.** A node that policy lets hold the name, that has a key side of the
+- **Routing.** The writer, provided it has a key side of the
   dialect's engine kind, and whose engine inventory lists a tool name the fleet state
   maps to the label (`link.md`, "Routing").
-- **Refused when.** The name is pinned (`key-pinned`). Any accepted claim of the name
-  exists, retired or not (`name-exists`). This node may not hold the name
+- **Refused when.** The name is pinned (`key-pinned`). The writer's log has any
+  history for the name, even retired (`name-exists`). This node may not hold the name
   (`holder-not-permitted`). The label is not admitted, or the fleet state gives no
   generate value for it for this engine kind (`algorithm-not-admitted`), or it is banned
   (`algorithm-banned`). The node has no key side of that kind (`no-engine`).
@@ -246,7 +297,8 @@ Creates the first version of a name.
   appended, the outcome is `engine-failed` with a detail naming the tool's name and the
   label, and the key stays in the engine as `not adopted`. If the node stops between
   the tool creating the key and the log append, the key exists in the engine and is
-  `not adopted`; the operator adopts it or removes it.
+  `not adopted`. Reconcile the interrupted operation before retrying. The
+  operator can adopt a first key or remove an unused one.
 
 ### `rotate`
 
@@ -254,21 +306,21 @@ Creates a new version under an existing name.
 
 - **Request.** `key.name` and `key.version`, the version being rotated from. Input:
   `{"algorithm": "<label>"}`; the label may be the old version's own.
-- **Routing.** A node whose accepted claim holds that version, not retired.
+- **Routing.** The writer advertising that version as current.
 - **Refused when.** The name is pinned (`key-pinned`). This node's custody log does not
   have the version (`no-custody`) or has retired it (`key-retired`). The version is not
-  the name's newest unretired version (`version-superseded`). The target label fails as
+  current (`version-superseded`). The target label fails as
   in `generate`. The old version's own label is not checked.
 - **Performing.** As `generate`, in the engine that holds the old version, appending
-  `rotated` with `previous`. The old version is left as it is: it stops being current
-  when the new one is announced, and still decrypts.
+  `rotated` with `previous`. The old version stops being current at the durable
+  append, before any announcement, and still decrypts.
 - **Answer.** As `generate`.
 - **Failure.** As `generate`. A key that cannot be created where the old one lives (a
   card that cannot generate under the target algorithm, a tool that lacks it) fails
   with `engine-failed`; the name stays as it was.
 
-When several nodes hold the old version, one of them is asked and only it has the new
-version afterwards. Copying the new key to the others is the operator's work.
+Only the writer has the new version afterwards. Copying the new key to other
+permitted holders is the operator's work.
 
 ### `retire`
 
@@ -276,7 +328,9 @@ Stops a node serving a version.
 
 - **Request.** `key.name` and `key.version`. Input: `{}`.
 - **Routing.** A node whose accepted claim holds that version, not retired. To retire a
-  version everywhere, the command sends one request to each such node.
+  version everywhere, the command sends one request to each such node, writer
+  last. Report missing advertisements and unconfirmed retirements separately.
+  Never infer retirement from absence.
 - **Refused when.** The node's custody log does not have the version (`no-custody`) or
   has already retired it (`key-retired`). The version's label is not checked.
 - **Performing.** The node appends `retired`, re-derives its claims, and re-issues its
@@ -306,19 +360,23 @@ the target label (`agent.md` owns the syntax). It asks as `PQP_ASKER` or as the 
 like any front, so policy and approval apply to every `rotate` it sends.
 
 1. Refuse to start unless the target label is admitted and not banned.
-2. From the custody table, list every name that is not pinned and whose newest
-   unretired version, by creation time, derives a banned label. These are the names to
-   rotate.
+2. Enumerate unpinned names from custody permissions. For each, consult the
+   writer's advertisement. Rotate only a current version with a banned label.
+   A complete advertisement with no unretired claims has nothing to rotate.
+   Missing writer advertisements, malformed claims and unretired claims without
+   a current mark leave the name unresolved. Never select an older version from
+   a replica.
 3. For each name, in name order, one at a time: route a `rotate` request with
-   `{"algorithm": "<target>"}` to a holder of that version, wait for the outcome, and
+   `{"algorithm": "<target>"}` to its writer, wait for the outcome, and
    print one line: the name, the old version and label, and either the new version or
    the reason code with the performer's detail. A failed name does not stop the run.
 4. Wait for the advertisements that carry the new versions (one advertisement interval,
    `link.md`), then re-read the custody table.
 5. Print what remains, in three lists, each line with the name, its versions, their
    labels, and their holders:
-   - **Not moved.** Names from step 2 that still have no live version under an allowed
-     label, with the reason from step 3. The usual reasons: the holder was not reachable
+   - **Not moved.** Unresolved names and rotation targets without confirmation
+     from their writer of a new current version under an allowed label. Include
+     the reason from step 2 or 3. The usual reasons: the holder was not reachable
      or the key was `absent` (`unreachable`, `no-performer`); the tool where the key
      lives cannot make a key under the target (`engine-failed`), which is where the
      operator must plug or replace hardware; policy or the owner refused
@@ -368,10 +426,10 @@ full identifiers and the public part of each version.
 5. `generate` and `rotate` are refused on pinned names, because a pinned name's versions
    come only from the fleet log. A new approver or asker key is made with the tool,
    adopted, and pinned by statement.
-6. `generate` is refused when the name has any claim, so a name is created once and
-   afterwards only rotated.
+6. The writer creates each unpinned name once. Its append order determines
+   supersession, independent of advertisement expiry and clock order.
 7. A node's `created` for a version is when its custody log first had it; a version's
-   creation time fleet-wide is the earliest of these.
+   earliest advertised creation time is for reporting only.
 8. Retirement is per node. A version is gone from the fleet when every holder has
    retired it.
 9. `adopt` refuses a key the fleet would ignore, instead of logging a claim that cannot

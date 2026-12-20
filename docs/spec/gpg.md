@@ -17,11 +17,12 @@ Reason codes are those of `requests.md`, "Reason codes"; this file adds none.
 | `program`   | path | yes      | The `gpg` program. `gpgconf` and `gpgv` are taken from the same directory |
 | `home`      | path | yes      | The asking home: a GnuPG home holding public keys only, whose `gpg-agent` socket `pqp-agent` serves |
 | `keys-home` | path | no       | The keys home: the GnuPG home of the real `gpg-agent` that holds private keys |
+| `stream-recipients` | list of strings | no | Approved full public fingerprints as uppercase hex from the profile's public key inventory. Omission disables serving. An empty list allows only streams without encryption |
 
 | Configuration            | The node                                                         |
 |--------------------------|------------------------------------------------------------------|
 | No `[gpg]` table         | Has no GnuPG engine. `pqp` streams. The node cannot serve `gpg` streams, hold GnuPG keys, or make or check `openpgp` mesh signatures |
-| `program` and `home`     | Has the data side: runs `gpg` for its fronts, serves streams, checks `openpgp` signatures |
+| `program` and `home`     | Has the data side: runs `gpg` for its fronts, can serve authorized streams, checks `openpgp` signatures |
 | Also `keys-home`         | Has the key side too: can have custody of GnuPG keys             |
 
 `run` stops at start when `home` and `keys-home` name the same directory, when `program`
@@ -130,13 +131,15 @@ A connection asks as one of three:
 
 | State      | Entered when                                                         |
 |------------|----------------------------------------------------------------------|
-| node       | From the start; the default (`agent.md`, "The control socket")       |
+| unbound    | From the start. No asker until a live token arrives                 |
 | session    | `OPTION pinentry-user-data=pqp:<token>` arrives and the token is a live session's |
 | rejected   | That line arrives with a token that is not live                      |
 
-A value that does not start with `pqp:` changes nothing. In the rejected state key
-listings are empty and a completed step is answered as a refusal with
-`asker-signing-failed`.
+A value that does not start with `pqp:` changes nothing. Bind a connection once.
+Reject an attempt to change sessions and close on session end. In the unbound
+and rejected states key listings are empty and a completed step is refused with
+`asker-signing-failed`. Rejection lasts until disconnect. A node asker also
+requires a session opened with node authority (`agent.md`).
 
 | Line from `gpg`                              | Answer                                                    |
 |----------------------------------------------|-----------------------------------------------------------|
@@ -519,7 +522,6 @@ or the next argument when nothing is left. `--` ends the options.
 | `-r`, `--recipient`                      | a key name                 | modifier                     |
 | `--status-fd`                            | `1` or `2`                 | modifier                     |
 | `--keyid-format`                         | `none`, `short`, `0xshort`, `long`, `0xlong` | modifier   |
-| `--trust-model`                          | `pgp` or `always`          | modifier                     |
 | `-o`, `--output`                         | an output file             | on the caller's command line, any file; in a stream's `argv`, only `-` |
 
 A key name is any string of at most 256 bytes. A command line needs at least one
@@ -568,8 +570,15 @@ the command line. It has no output-file channels.
    standard channels on its standard streams.
 4. When `gpg` exits, close the session and report its exit status.
 
-The command runs against the serving node's asking home: its public keys and its trust
-settings decide which recipients and signatures `gpg` accepts, not the caller's.
+Use the isolated profile in `engines.md`. Its asking home has only the workload's
+approved public keys and trust settings. Give each stream a private writable copy
+and expose the asking socket at the path for that home inside the isolated view.
+Disable network access. Refuse trust overrides. For encryption require at least
+one explicit recipient and match each recipient against an approved full
+fingerprint in `stream-recipients`, comparing hex without regard to case and
+accepting the optional `0x` prefix. Refuse unknown
+recipients and profiles with implicit additional recipients. A nested step needs
+local authorization at the asking end (`link.md`).
 
 ## Command lines for `testing.md` layer 5
 

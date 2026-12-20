@@ -136,6 +136,14 @@ identifier and can be matched to the pin.
 - An entry in `[[algorithm]]`, `[[node]]`, or `[[key]]` replaces the whole earlier entry
   of the same label or name. There is no partial edit.
 
+At check 8 validate resulting custody under `policy.md` even if policy was omitted.
+Limit pinned versions per name to `SIGNATURES_MAX` in `requests.md`. When adding or
+replacing a node or pin after founding, require a complete policy in that statement
+if the resulting policy grants that identity any access, including wildcard matches,
+approval, custody and receiver access. List effective grants and overlapping rules
+that waive approval with the signer report. The fleet signers decide whether the
+new keys inherit those permissions.
+
 ### Example: statement 1
 
 Values in angle brackets stand for complete base64 strings. The tool names and
@@ -404,9 +412,9 @@ What a failure does:
 | Held                 | 6 for serial 2 and up           | See "A statement this pqp cannot read"                           |
 
 A statement that passes is appended, and the state after it takes effect for every
-check that starts after the append. The node then tells its gossip peers its new
-position (`link.md`). `link.md`, `keys.md`, and `requests.md` say what each re-judges
-when the state changes.
+check that starts after the append. Close existing gossip connections with
+`moved` so peers exchange logs again. `link.md`, `keys.md` and `requests.md` describe
+the checks to repeat when the state changes.
 
 The limits: 4 MiB holds about 900 node enrollments in one statement (a node entry with
 two sign versions is 3200 bytes of keys, about 4.4 KiB as TOML); 64 KiB holds the three
@@ -443,16 +451,24 @@ A node learns another position in three places, and does this with it:
   there. Nothing else happens on a connection until both ends are at the same
   position, or the end that is behind has stopped at a statement it cannot read
   (`link.md`, "Fleet exchange").
-- **In a request's `fleet` field** (`requests.md`). A performer whose serial is lower
-  than the request's refuses it: it cannot judge a request under rules it has not seen.
-  After the connection's own catch-up this happens only when that catch-up was skipped
-  or failed.
+- **In a request** (`requests.md`). Require the same serial and digest. A signature
+  from an earlier position cannot authorize a replacement receiver or policy.
 - **In an advertisement** (`link.md`). A higher serial there is a hint; the node opens a
   connection to that node, which brings the statements.
 
 Only a statement that has been fetched and has passed every check moves a node. A
 position that someone merely claims changes nothing, so a stranger cannot stop a node by
 claiming a high serial.
+
+### Freshness and recovery
+
+The anchor proves origin. A validated prefix alone cannot prove freshness. Keep
+the last accepted serial and digest with the operator's backup inventory outside
+the restored state. Before restarting a restored node, compare against this
+independent record and reconcile newer history with a known current peer. With
+no trustworthy position keep the node offline. Reconcile custody and replay
+history too. An undetected rollback of all local state or a partition can hide
+revocation. The fleet signing keys can stay offline.
 
 ## Forks
 
@@ -465,10 +481,14 @@ fleet status` from then on. If it fails, it is discarded like any refused statem
 A candidate for serial N+1 whose `previous` is not the digest of statement N fails check
 7; when checks 1 to 6 passed, the node also reports it as a sign of a fork.
 
-Two nodes on different branches see each other as diverged and do not converse. pqp
-never chooses a branch and never removes a statement. The owner ends a fork by hand, on
-each node that holds the abandoned branch: stop `pqp-agent`, delete the files of that
-branch from the forked serial on, and start it; it fetches the surviving branch.
+Diverged nodes do not converse. Only a fully validated competing statement
+suspends service. An unverified mismatch is diagnostic. Persist the fork and
+suspend new and active operations across restarts. Allow only fleet exchange,
+local inspection and recovery. The owner stops affected nodes, archives the
+evidence separately, selects the surviving chain and installs its verified log
+from the anchor on each. Reconcile custody, replay state and the independent
+recovery position before moving active fork evidence to the archive offline.
+Restart only on that chain. pqp never selects a branch automatically.
 
 ## A statement this pqp cannot read
 
@@ -485,8 +505,8 @@ For an eligible statement, the node:
 4. Does not give the held statement to other nodes; a node only serves statements it has
    checked in full.
 
-Its position stays at the last statement it could read. It keeps asking, gossiping, and
-serving its log up to that position. After validating the log at startup, or when the
+Until resolved allow only fleet exchange, local inspection and recovery.
+After validating the log at startup, or when the
 log reaches the staged serial, pqp reconciles the slot with the log:
 
 - If the log has the staged serial and body digest, clear the slot.
@@ -652,8 +672,8 @@ tool names; nodes with no allowed sign version; pinned keys with no allowed vers
 10. Nodes whose logs have diverged do not converse. Ending a fork is the owner's manual
     act on each node; pqp has no command that removes a statement.
 11. An unreadable statement can occupy `held/` only with a verified majority of the
-    prior fleet key. The staged pair stops performing while the node still asks,
-    gossips, and serves its log. The slot is cleared once the pair is resolved.
+    prior fleet key. The staged pair suspends operations. The node can still
+    exchange verified statements. Clear the slot once the pair is resolved.
 12. A node checks its whole log from the anchor at every start.
 13. Limits: 4 MiB for a body, 64 KiB for a signatures file.
 14. A signature by a version the statement bans is never required. Before the body is

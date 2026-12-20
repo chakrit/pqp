@@ -19,6 +19,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 enum Agent {
     /// Run this node and exchange fleet statements and advertisements.
     Run,
+    /// Answer approval prompts on this terminal.
+    Approve,
     /// Show local status and warnings.
     Status,
     /// Read the private record of requests performed by this node.
@@ -121,6 +123,7 @@ fn execute(agent: Agent) -> Result<String, Error> {
     let context = &Context::from_env()?;
     match agent {
         Agent::Run => daemon::run(context).map_err(Error::Run)?,
+        Agent::Approve => pqp::approval::terminal(context).map_err(Error::Run)?,
         Agent::Record {
             key,
             asker,

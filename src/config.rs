@@ -175,19 +175,25 @@ fn directory(path: &Path) -> io::Result<PathBuf> {
     path.canonicalize()
 }
 
+impl Document {
+    // Front sandboxes have no view of the key-side directories or sockets.
+    fn front() -> io::Result<Self> {
+        let mut doc: Self =
+            toml::from_str(&Settings::source()?).map_err(|e| invalid(&e.to_string()))?;
+        if let Some(config) = &mut doc.gpg {
+            config.keys_home = None;
+        }
+        if let Some(config) = &mut doc.openssh {
+            config.agent_socket = None;
+            config.key_dir = None;
+        }
+        Ok(doc)
+    }
+}
+
 impl Gpg {
     pub fn load_front() -> io::Result<Option<Self>> {
-        let doc: Document =
-            toml::from_str(&Settings::source()?).map_err(|e| invalid(&e.to_string()))?;
-        doc.gpg
-            .map(|gpg| {
-                Gpg {
-                    keys_home: None,
-                    ..gpg
-                }
-                .validate()
-            })
-            .transpose()
+        Document::front()?.gpg.map(Self::validate).transpose()
     }
     fn validate(self) -> io::Result<Self> {
         let program = expand(self.program)?;
@@ -209,6 +215,10 @@ impl Gpg {
 }
 
 impl OpenSsh {
+    pub(crate) fn load_front() -> io::Result<Option<Self>> {
+        Document::front()?.openssh.map(Self::validate).transpose()
+    }
+
     fn validate(self) -> io::Result<Self> {
         let program_dir = expand(self.program_dir)?;
         for name in ["ssh", "ssh-keygen", "ssh-add"] {

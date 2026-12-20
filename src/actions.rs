@@ -18,6 +18,7 @@ pub mod start_tool;
 pub mod stop_tool;
 mod write_anchor;
 pub mod write_node_key;
+mod write_scratch_file;
 mod write_statement_draft;
 
 pub use append_custody_event::{AppendCustodyEvent, read_custody};
@@ -32,6 +33,7 @@ pub use read_fleet::{Pair, StoredFleet, read_fleet, read_node_key};
 pub use remove_local_socket::RemoveLocalSocket;
 pub use write_anchor::WriteAnchor;
 pub use write_node_key::WriteNodeKey;
+pub use write_scratch_file::{Scratch, WriteScratchFile};
 pub use write_statement_draft::{Output, WriteStatementDraft};
 
 use std::io;

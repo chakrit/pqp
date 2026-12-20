@@ -3,7 +3,8 @@ pub mod ssh;
 
 use crate::actions::{start_tool::StartTool, stop_tool::StopTool};
 use crate::config::Context;
-use crate::control::{self, Endpoint, NodeSession};
+use crate::control::{self, Endpoint, FrontSession};
+use crate::name::KeyName;
 use std::env;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
@@ -40,25 +41,37 @@ fn exit_status(status: ExitStatus) -> u8 {
         .unwrap_or_else(|| 128 + status.signal().expect("terminated child")) as u8
 }
 
-fn node_session(context: &Context) -> Result<NodeSession, Error> {
-    if env::var_os("PQP_ASKER").is_some() {
-        return Err(Error::Refused(
-            "asker-unknown: pinned sessions unavailable".into(),
-        ));
-    }
+fn session(context: &Context) -> Result<FrontSession, Error> {
+    let asker = env::var_os("PQP_ASKER")
+        .map(|value| {
+            value
+                .to_str()
+                .and_then(|text| KeyName::parse(text).ok())
+                .filter(|key| !key.as_str().starts_with("node/"))
+                .ok_or_else(|| Error::Refused("asker-unknown: invalid pinned asker".into()))
+        })
+        .transpose()?;
+    let endpoint = Endpoint::session(asker.as_ref());
+    let references = env::var_os("PQP_ASKER_KEY")
+        .map(|paths| {
+            env::split_paths(&paths)
+                .filter(|path| !path.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     let description = env::var_os("PQP_DESCRIPTION")
         .unwrap_or_default()
         .into_string()
         .map_err(|_| Error::Usage("PQP_DESCRIPTION must be UTF-8".into()))?;
-    NodeSession::open(context, description).map_err(|error| match error {
+    FrontSession::open(context, description, asker, references).map_err(|error| match error {
         control::Error::Unavailable(_) => {
-            Error::Unavailable(context.runtime_directory.join(Endpoint::Node.filename()))
+            Error::Unavailable(context.runtime_directory.join(endpoint.filename()))
         }
         control::Error::Refused(reason) => Error::Refused(reason),
     })
 }
 
-fn run(context: &Context, session: &NodeSession, command: &mut Command) -> Result<u8, Error> {
+fn run(context: &Context, session: &FrontSession, command: &mut Command) -> Result<u8, Error> {
     let mut child = StartTool {
         command: command.into(),
     }
@@ -70,7 +83,9 @@ fn run(context: &Context, session: &NodeSession, command: &mut Command) -> Resul
                 Ok(Some(status)) => break Ok(exit_status(status)),
                 Ok(None) if reader.is_finished() => {
                     break Err(Error::Unavailable(
-                        context.runtime_directory.join(Endpoint::Node.filename()),
+                        context
+                            .runtime_directory
+                            .join(session.endpoint().filename()),
                     ));
                 }
                 Ok(None) => thread::sleep(Duration::from_millis(10)),

@@ -1,6 +1,12 @@
-//! Assuan on the asking socket and validation before replay (gpg.md, duties 1, 2, 4).
+//! Assuan steps and detached OpenPGP mesh signatures (gpg.md, duties 1, 2, 4, 9).
 use super::gpg_handle;
 use crate::{
+    actions::{
+        Scratch,
+        call_gpg_agent::{gpg, run},
+    },
+    config::Gpg,
+    key::Pin,
     name::Operation,
     request::{INPUT_MAX, Outcome, Reason, Status},
     shipped::Opened,
@@ -8,7 +14,10 @@ use crate::{
 use std::{
     io::{self, BufRead, BufReader, ErrorKind, Read, Write},
     os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    process::Command,
     str,
+    time::Instant,
 };
 use zeroize::Zeroizing;
 
@@ -415,6 +424,216 @@ pub fn serve<S>(
     Ok(())
 }
 
+fn statuses(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+    output
+        .split(|&c| c == b'\n')
+        .filter_map(|line| line.strip_prefix(b"[GNUPG:] "))
+}
+
+// gpgv can exit successfully for an expired or revoked key. The first
+// VALIDSIG argument identifies the signer, the last can be its primary key.
+fn verified(status: &[u8], expected: &str) -> bool {
+    let mut good = 0;
+    let mut valid = false;
+    for line in statuses(status) {
+        let mut fields = line.split(|&c| c == b' ');
+        match fields.next() {
+            Some(b"GOODSIG") => good += 1,
+            Some(b"VALIDSIG") => valid |= fields.next() == Some(expected.as_bytes()),
+            Some(b"REVKEYSIG" | b"EXPKEYSIG" | b"BADSIG" | b"ERRSIG") => return false,
+            _ => (),
+        }
+    }
+    good == 1 && valid
+}
+
+fn created(status: &[u8], expected: &str) -> bool {
+    statuses(status).any(|line| {
+        line.starts_with(b"SIG_CREATED D ")
+            && line.rsplit(|&c| c == b' ').next() == Some(expected.as_bytes())
+    })
+}
+
+fn invalid_signature() -> io::Error {
+    io::Error::new(
+        ErrorKind::InvalidData,
+        "OpenPGP signature or signing key mismatch",
+    )
+}
+
+fn fingerprint(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+struct Identity {
+    fingerprint: String,
+    handle: Vec<u8>,
+}
+
+fn identity(output: &[u8], matches: impl Fn(&Identity) -> bool) -> io::Result<Identity> {
+    let mut fpr = None;
+    for row in output.split(|&byte| byte == b'\n') {
+        let mut fields = row.split(|&byte| byte == b':');
+        match fields.next() {
+            Some(b"pub" | b"sub" | b"sec" | b"ssb") => fpr = None,
+            Some(b"fpr") => {
+                fpr = fields
+                    .nth(8)
+                    .and_then(|value| str::from_utf8(value).ok())
+                    .filter(|value| fingerprint(value));
+            }
+            Some(b"grp") => {
+                let Some(text) = fpr.take() else { continue };
+                let Some(handle) = fields
+                    .nth(8)
+                    .and_then(|value| str::from_utf8(value).ok())
+                    .and_then(gpg_handle)
+                else {
+                    continue;
+                };
+                let key = Identity {
+                    fingerprint: text.to_owned(),
+                    handle,
+                };
+                if matches(&key) {
+                    return Ok(key);
+                }
+            }
+            _ => (),
+        }
+    }
+    Err(invalid_signature())
+}
+
+fn keys(config: &Gpg, home: &Path) -> Command {
+    let mut command = gpg(config, home);
+    command.args(["--with-colons", "--with-keygrip"]);
+    command
+}
+
+fn reference_key(
+    config: &Gpg,
+    reference: &Path,
+    until: Instant,
+) -> io::Result<(PathBuf, Identity)> {
+    let requested = reference
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| fingerprint(name))
+        .ok_or_else(invalid_signature)?;
+    let home = reference
+        .parent()
+        .ok_or_else(invalid_signature)?
+        .canonicalize()?;
+    if home == config.home {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    let output = run(
+        keys(config, &home)
+            .arg("--list-keys")
+            .arg(format!("{requested}!")),
+        Some(until),
+    )?;
+    let key = identity(&output, |key| {
+        key.fingerprint.eq_ignore_ascii_case(requested)
+    })?;
+    Ok((home, key))
+}
+
+pub(crate) fn reference_handle(
+    config: &Gpg,
+    reference: &Path,
+    until: Instant,
+) -> io::Result<Vec<u8>> {
+    let (_, key) = reference_key(config, reference, until)?;
+    Ok(key.handle)
+}
+
+pub(crate) fn sign_pin(
+    config: &Gpg,
+    files: &Scratch,
+    pin: &Pin<'_>,
+    reference: Option<&Path>,
+    until: Instant,
+) -> io::Result<Vec<u8>> {
+    let (home, key) = match reference {
+        Some(path) => reference_key(config, path, until)?,
+        None => {
+            let home = config.keys_home.as_ref().ok_or(ErrorKind::NotConnected)?;
+            let output = run(keys(config, home).arg("--list-secret-keys"), Some(until))?;
+            let key = identity(&output, |key| key.handle == pin.handle)?;
+            (home.clone(), key)
+        }
+    };
+    if key.handle != pin.handle {
+        return Err(invalid_signature());
+    }
+
+    let signature = files.add("signature", b"")?;
+    let status = run(
+        gpg(config, &home)
+            .args(["--status-fd", "1", "--yes", "--output"])
+            .arg(signature)
+            .arg("--local-user")
+            .arg(format!("{}!", key.fingerprint))
+            .arg("--detach-sign")
+            .arg(files.path().join("message")),
+        Some(until),
+    )?;
+    if !created(&status, &key.fingerprint) {
+        return Err(invalid_signature());
+    }
+    let mut bytes = Vec::new();
+    files.read("signature")?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(crate) fn verify_pin(
+    config: &Gpg,
+    files: &Scratch,
+    pin: &Pin<'_>,
+    signature: &[u8],
+    until: Instant,
+) -> io::Result<()> {
+    let public = files.add("public.gpg", pin.public)?;
+    let detached = files.add("signature", signature)?;
+    let listing = run(
+        keys(config, files.path()).arg("--show-keys").arg(&public),
+        Some(until),
+    );
+    #[cfg(test)]
+    if let Err(error) = &listing {
+        eprintln!("openpgp public listing failed ({:?})", error.kind());
+    }
+    let key = identity(&listing?, |key| key.handle == pin.handle);
+    #[cfg(test)]
+    if key.is_err() {
+        eprintln!("openpgp pinned handle absent from public listing");
+    }
+    let key = key?;
+
+    let status = run(
+        Command::new(config.program.with_file_name("gpgv"))
+            .arg("--homedir")
+            .arg(files.path())
+            .args(["--status-fd", "1", "--keyring"])
+            .arg(public)
+            .arg(detached)
+            .arg(files.path().join("message")),
+        Some(until),
+    );
+    #[cfg(test)]
+    if let Err(error) = &status {
+        eprintln!("openpgp gpgv failed ({:?})", error.kind());
+    }
+    if !verified(&status?, &key.fingerprint) {
+        #[cfg(test)]
+        eprintln!("openpgp gpgv did not confirm the pinned signing fingerprint");
+        return Err(invalid_signature());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,6 +647,33 @@ mod tests {
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
     const GRIP: &str = "4141414141414141414141414141414141414141";
     const SECOND: &str = "4242424242424242424242424242424242424242";
+
+    #[test]
+    fn gpgv_requires_one_good_signature_by_the_exact_signing_subkey() {
+        let good = format!(
+            "[GNUPG:] GOODSIG 123 Example\n[GNUPG:] VALIDSIG {SECOND} 2026-12-20 1 0 4 0 22 10 00 {GRIP}\n"
+        );
+        assert!(verified(good.as_bytes(), SECOND));
+        assert!(!verified(good.as_bytes(), GRIP));
+        assert!(!verified(good.repeat(2).as_bytes(), SECOND));
+        for rejected in ["REVKEYSIG", "EXPKEYSIG", "ERRSIG", "BADSIG"] {
+            let output = format!("{good}[GNUPG:] {rejected} 123 Example\n");
+            assert!(!verified(output.as_bytes(), SECOND));
+        }
+        assert!(!verified(
+            format!("[GNUPG:] VALIDSIG {SECOND}\n").as_bytes(),
+            SECOND
+        ));
+        assert!(!verified(b"[GNUPG:] GOODSIG 123 Example\n", SECOND));
+    }
+
+    #[test]
+    fn detached_signing_must_report_the_requested_fingerprint() {
+        let status = format!("[GNUPG:] SIG_CREATED D 22 10 00 1 {SECOND}\n");
+        assert!(created(status.as_bytes(), SECOND));
+        assert!(!created(status.as_bytes(), GRIP));
+        assert!(!created(status.replace(" D ", " S ").as_bytes(), SECOND));
+    }
 
     #[test]
     fn assuan_line_limit_includes_lf_and_does_not_swallow_the_next_line() {

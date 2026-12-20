@@ -13,9 +13,12 @@ use crate::{
 use base64ct::{Base64, Encoding};
 use std::io;
 use time::{Duration, OffsetDateTime};
+mod consent;
+pub(crate) use consent::Progress;
 
 pub enum Execution {
     NotStarted(Reason),
+    SigningFailed,
     Done(zeroize::Zeroizing<Vec<u8>>),
     Failed(zeroize::Zeroizing<Vec<u8>>),
     Timeout,
@@ -27,15 +30,15 @@ pub struct Response {
 }
 
 pub struct Checked<'a> {
-    envelope: &'a Envelope,
+    approvers: &'a [String],
     pub request: &'a Request,
     pub handle: Vec<u8>,
     receiver: SealPublicKey,
 }
 
-fn judge<'a>(
+fn check_step<'a>(
     state: &State,
-    env: &'a Envelope,
+    approvers: &'a [String],
     request: &'a Request,
 ) -> Result<Checked<'a>, Reason> {
     let log = &state.log;
@@ -47,7 +50,15 @@ fn judge<'a>(
     let kind = engine
         .engines
         .iter()
-        .find(|e| e.keys.is_some() && e.kind.key_dialect() == request.dialect)
+        .find(|e| {
+            e.keys.is_some()
+                && (e.kind.key_dialect() == request.dialect
+                    || matches!(
+                        (e.kind, request.dialect),
+                        (crate::engine::Kind::Gpg, Dialect::Openpgp)
+                            | (crate::engine::Kind::Openssh, Dialect::Sshsig)
+                    ))
+        })
         .ok_or(Reason::NoEngine)?
         .kind;
     let target = request.key.as_ref().ok_or(Reason::StepInvalid)?;
@@ -95,29 +106,46 @@ fn judge<'a>(
         Standing::NotAdmitted => return Err(Reason::AlgorithmNotAdmitted),
         _ => {}
     }
-    if request.parent.is_some()
+    if request.operation == Operation::Approve {
+        if !log.pins().iter().any(|p| {
+            p.key == target.name && p.handle == handle && p.form.label() == request.dialect.label()
+        }) {
+            return Err(Reason::ApproveInvalid);
+        }
+    } else if request.parent.is_some()
         || !matches!(request.operation, Operation::Sign | Operation::Decrypt)
         || request.dialect.label() != row.claim.dialect.as_ref()
         || !engine.valid_step(request.dialect, request.operation, &handle, &request.input)
     {
         return Err(Reason::StepInvalid);
     }
-    let approvals = env.approvers(log)?;
+    Ok(Checked {
+        approvers,
+        request,
+        handle,
+        receiver,
+    })
+}
+
+fn judge<'a>(
+    state: &State,
+    approvers: &'a [String],
+    request: &'a Request,
+) -> Result<Checked<'a>, Reason> {
+    let step = check_step(state, approvers, request)?;
+    let log = &state.log;
+    let target = request.key.as_ref().ok_or(Reason::StepInvalid)?;
     match log
         .policy()
-        .judge(request, log.pinned(&target.name), &approvals)
+        .judge(request, log.pinned(&target.name), approvers)
     {
-        Verdict::Allowed => Ok(Checked {
-            envelope: env,
-            request,
-            handle,
-            receiver,
-        }),
+        Verdict::Allowed => Ok(step),
         Verdict::Needed(_) => Err(Reason::NoApprover),
         Verdict::Refused(reason) => Err(reason),
     }
 }
 struct ResultLine<'a> {
+    cause: Option<Reason>,
     bytes: &'a [u8],
     id: &'a str,
     reason: Reason,
@@ -145,6 +173,8 @@ impl ResultLine<'_> {
             reason: self.reason,
             detail: if status == Status::Done {
                 String::new()
+            } else if let Some(cause) = self.cause {
+                format!("{} on {} ({})", self.reason, name.as_str(), cause.label())
             } else {
                 format!("{} on {}", self.reason, name.as_str())
             },
@@ -163,8 +193,7 @@ impl Runtime {
             let state = self.state();
             let request = step.request;
             if let Err(reason) = check_position(&state.log, &request.fleet)
-                .and_then(|_| step.envelope.verify(&state.log, request))
-                .and_then(|_| judge(&state, step.envelope, request))
+                .and_then(|_| judge(&state, step.approvers, request))
                 .and_then(|_| check_expiry(request.expires, OffsetDateTime::now_utc()))
             {
                 return Execution::NotStarted(reason);
@@ -176,13 +205,20 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn listed(&self, dialect: Dialect) -> Vec<Vec<u8>> {
+    pub(crate) fn listed(
+        &self,
+        dialect: Dialect,
+        binding: &crate::control::Binding,
+    ) -> Vec<Vec<u8>> {
         let mut state = self.state();
         state.refresh();
         let Some(local) = state.name.as_ref() else {
             return Vec::new();
         };
-        let asker = format!("node/{}", local.as_str());
+        let asker = binding.asker().map_or_else(
+            || format!("node/{}", local.as_str()),
+            |k| k.as_str().to_owned(),
+        );
         state
             .keys()
             .rows
@@ -233,8 +269,11 @@ impl Runtime {
             let mut state = self.state();
             state.refresh();
             let local = state.name.clone().ok_or(Reason::AskerSigningFailed)?;
-            let asker = KeyName::parse(&format!("node/{}", local.as_str()))
-                .map_err(|_| Reason::AskerSigningFailed)?;
+            let asker = match binding.and_then(|b| b.asker()) {
+                Some(key) => key.clone(),
+                None => KeyName::parse(&format!("node/{}", local.as_str()))
+                    .map_err(|_| Reason::AskerSigningFailed)?,
+            };
             let keys = state.keys();
             let row = keys
                 .rows
@@ -308,10 +347,25 @@ impl Runtime {
                             185
                         }
                     };
-                (
-                    request.sign(state.active.as_ref().ok_or(Reason::AskerSigningFailed)?)?,
-                    wait,
-                )
+                let envelope = if let Some(front) = binding.filter(|b| b.asker().is_some()) {
+                    let log = state.log.clone();
+                    drop(state);
+                    let payload = serde_json::to_vec(&request).map_err(|_| Reason::Malformed)?;
+                    let signatures = front.sign(&crate::signed::bytes(
+                        crate::signed::Kind::Request,
+                        &payload,
+                    ))?;
+                    let envelope = Envelope {
+                        request: payload,
+                        signatures,
+                        approvals: Vec::new(),
+                    };
+                    envelope.verify(&log, &request)?;
+                    envelope
+                } else {
+                    request.sign(state.active.as_ref().ok_or(Reason::AskerSigningFailed)?)?
+                };
+                (envelope, wait)
             };
             if binding.is_some_and(|b| !b.live()) {
                 return Err(Reason::CutOff);
@@ -334,15 +388,13 @@ impl Runtime {
                     })?
             } else {
                 let raw = serde_json::to_vec(&envelope).map_err(|_| Reason::Malformed)?;
-                self.execute(local.as_str(), &raw, OffsetDateTime::now_utc, |step| {
-                    if let Some(session) = binding
-                        && (session.waiting(crate::link::Wait::Engine, &local).is_err()
-                            || !session.live())
-                    {
-                        return Execution::NotStarted(Reason::CutOff);
-                    }
-                    engine(step)
-                })
+                self.execute_waiting(
+                    local.as_str(),
+                    &raw,
+                    OffsetDateTime::now_utc,
+                    Progress::Local(binding),
+                    engine,
+                )
                 .map_err(|_| Reason::CutOff)?
                 .reply
             };
@@ -378,6 +430,7 @@ impl Runtime {
             });
         let state = self.state();
         let reply = ResultLine {
+            cause: None,
             bytes: request.as_deref().unwrap_or(raw),
             id: id.as_ref().map_or("", |i| i.as_str()),
             reason,
@@ -411,8 +464,19 @@ impl Runtime {
         clock: impl Fn() -> OffsetDateTime,
         engine: impl FnOnce(&Checked<'_>) -> Execution,
     ) -> io::Result<Response> {
+        self.execute_waiting(from, raw, clock, Progress::Local(None), engine)
+    }
+
+    pub(crate) fn execute_waiting(
+        &self,
+        from: &str,
+        raw: &[u8],
+        clock: impl Fn() -> OffsetDateTime,
+        mut progress: Progress<'_>,
+        engine: impl FnOnce(&Checked<'_>) -> Execution,
+    ) -> io::Result<Response> {
         let now = clock();
-        let (env, request) = match Envelope::parse(raw) {
+        let (mut env, request) = match Envelope::parse(raw) {
             Ok(pair) => pair,
             Err(reason) => return self.reject(from, raw, reason, now),
         };
@@ -447,21 +511,37 @@ impl Runtime {
             return Err(error);
         }
 
-        let dispatch_time = clock();
-        let checked = {
-            let state = self.state();
-            self.record
-                .check_pending(&request.id, &fleet::digest(&env.request))?;
-            check_position(&state.log, &request.fleet)
-                .and_then(|_| check_expiry(request.expires, dispatch_time))
-                .and_then(|_| env.verify(&state.log, &request))
-                .and_then(|_| judge(&state, &env, &request))
-        };
+        self.record
+            .check_pending(&request.id, &fleet::digest(&env.request))?;
+        let mut approvers = Vec::new();
+        let supplied = env.approvals.len();
+        let mut cause = None;
+        let checked = self
+            .authorize(&mut env, raw, &request, &mut progress, now, &mut cause)
+            .and_then(|names| {
+                approvers = names;
+                let at = clock();
+                let state = self.state();
+                check_position(&state.log, &request.fleet)?;
+                check_expiry(request.expires, at)?;
+                judge(&state, &approvers, &request)
+            });
         let mut dispatched = false;
         let (mut reason, mut sealed) = match checked {
             Err(reason) => (reason, None),
             Ok(step) => {
-                let result = engine(&step);
+                let result = if request.operation == Operation::Approve {
+                    progress.wait(&log, crate::link::Wait::Approval, &name, || {
+                        self.consent(&step, &env)
+                    })
+                } else {
+                    progress.wait(&log, crate::link::Wait::Engine, &name, || {
+                        env.verify(&log, &request)?;
+                        env.approvers(&log)?;
+                        Ok(engine(&step))
+                    })
+                }
+                .unwrap_or_else(Execution::NotStarted);
                 dispatched = !matches!(result, Execution::NotStarted(_));
                 let seal = |bytes: &[u8]| {
                     step.receiver
@@ -471,6 +551,7 @@ impl Runtime {
                 };
                 match result {
                     Execution::NotStarted(reason) => (reason, None),
+                    Execution::SigningFailed => (Reason::EngineFailed, None),
                     Execution::Done(bytes) => (Reason::None, seal(&bytes)?),
                     Execution::Failed(bytes) => (Reason::EngineFailed, seal(&bytes)?),
                     Execution::Timeout => (Reason::EngineTimeout, None),
@@ -479,11 +560,13 @@ impl Runtime {
         };
         let at = clock();
         let effect_known = reason != Reason::EngineTimeout;
+        let verified =
+            !dispatched || (env.verify(&log, &request).is_ok() && env.approvers(&log).is_ok());
         let state = self.state();
         if dispatched
             && (!request.fleet.current(&state.log)
-                || env.verify(&state.log, &request).is_err()
-                || judge(&state, &env, &request).is_err())
+                || !verified
+                || judge(&state, &approvers, &request).is_err())
         {
             reason = Reason::StateChanged;
             sealed = None;
@@ -492,6 +575,7 @@ impl Runtime {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut reply = ResultLine {
+            cause,
             bytes: &env.request,
             id: &request.id,
             reason,
@@ -502,7 +586,7 @@ impl Runtime {
         self.record.finish(
             &self.context,
             &self.writer,
-            &[],
+            &env.approvals[supplied..],
             Decision {
                 reply: &reply,
                 fleet: &Position::of(&state.log),
@@ -525,32 +609,25 @@ impl Runtime {
         env: &Envelope,
         reply: &Reply,
     ) -> Result<(Outcome, Option<Opened>), Reason> {
-        let state = self.state();
-        state.open_reply(env, reply)
-    }
-
-    pub fn accept_delivery(&self, from: &str, env: &Envelope, reply: &Reply) -> Result<(), Reason> {
-        self.state().receive(from, env, reply)
-    }
-}
-
-impl State {
-    fn open_reply(
-        &self,
-        env: &Envelope,
-        reply: &Reply,
-    ) -> Result<(Outcome, Option<Opened>), Reason> {
-        let name = self.name.as_ref().ok_or(Reason::AnswerInvalid)?;
+        let (name, log) = {
+            let state = self.state();
+            (
+                state.name.clone().ok_or(Reason::AnswerInvalid)?,
+                state.log.clone(),
+            )
+        };
         let request = env.decode().map_err(|_| Reason::AnswerInvalid)?;
-        if !request.fleet.current(&self.log) {
+        let outcome = reply.verify(&log, env, &request, name.as_str())?;
+        let state = self.state();
+        if !request.fleet.current(&state.log) || state.name.as_ref() != Some(&name) {
             return Err(Reason::AnswerInvalid);
         }
-        let outcome = reply.verify(&self.log, env, &request, name.as_str())?;
         let answer = reply
             .answer
             .as_ref()
             .map(|sealed| {
-                self.active
+                state
+                    .active
                     .as_ref()
                     .ok_or(Reason::AnswerInvalid)?
                     .seal_key()
@@ -561,28 +638,36 @@ impl State {
         Ok((outcome, answer))
     }
 
-    pub(crate) fn receive(
-        &mut self,
-        from: &str,
-        env: &Envelope,
-        reply: &Reply,
-    ) -> Result<(), Reason> {
+    pub fn accept_delivery(&self, from: &str, env: &Envelope, reply: &Reply) -> Result<(), Reason> {
         let request = env.decode().map_err(|_| Reason::AnswerInvalid)?;
         let now = OffsetDateTime::now_utc();
+        let log = self.state().log.clone();
         if from != request.performer
-            || self
-                .name
-                .as_ref()
-                .is_none_or(|n| n.as_str() != request.receiver)
+            || !request.fleet.current(&log)
             || check_expiry(request.expires, now).is_err()
         {
             return Err(Reason::AnswerInvalid);
         }
-        env.verify(&self.log, &request)
+        env.verify(&log, &request)
             .map_err(|_| Reason::AnswerInvalid)?;
+        let pinned = request.key.as_ref().is_some_and(|k| log.pinned(&k.name));
+        let approvals = env.approvers(&log).map_err(|_| Reason::AnswerInvalid)?;
+        if log.policy().judge(&request, pinned, &approvals) != Verdict::Allowed {
+            return Err(Reason::AnswerInvalid);
+        }
         let (_, answer) = self.open_reply(env, reply)?;
         let opened = answer.ok_or(Reason::AnswerInvalid)?;
-        self.deliveries
+        let mut state = self.state();
+        if !request.fleet.current(&state.log)
+            || state
+                .name
+                .as_ref()
+                .is_none_or(|n| n.as_str() != request.receiver)
+        {
+            return Err(Reason::AnswerInvalid);
+        }
+        state
+            .deliveries
             .entry(request.id)
             .or_insert((request.expires + Duration::seconds(30), opened));
         Ok(())

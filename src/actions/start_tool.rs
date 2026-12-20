@@ -20,12 +20,24 @@ impl StartTool<'_> {
 }
 
 pub fn output(command: &mut Command, until: Option<Instant>) -> io::Result<Output> {
+    capture_with(command, until, Stdio::null())
+}
+
+pub fn output_with_input(
+    command: &mut Command,
+    until: Option<Instant>,
+    input: std::fs::File,
+) -> io::Result<Output> {
+    capture_with(command, until, input.into())
+}
+
+fn capture_with(command: &mut Command, until: Option<Instant>, input: Stdio) -> io::Result<Output> {
     if until.is_some_and(|at| Instant::now() >= at) {
         return Err(io::ErrorKind::TimedOut.into());
     }
     let context = Context::from_env().map_err(io::Error::other)?;
     command
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = StartTool {

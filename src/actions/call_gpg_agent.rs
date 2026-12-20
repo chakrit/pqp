@@ -36,7 +36,7 @@ fn invalid() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "unexpected GnuPG reply")
 }
 
-fn run(command: &mut Command, until: Option<Instant>) -> io::Result<Vec<u8>> {
+pub(crate) fn run(command: &mut Command, until: Option<Instant>) -> io::Result<Vec<u8>> {
     let result = start_tool::output(command, until)?;
     if !result.status.success() {
         return Err(io::Error::other(format!(
@@ -234,7 +234,7 @@ fn listing(text: &str) -> io::Result<Vec<Listing<'_>>> {
     Ok(keys)
 }
 
-fn gpg(config: &Gpg, home: &Path) -> Command {
+pub(crate) fn gpg(config: &Gpg, home: &Path) -> Command {
     let mut command = Command::new(&config.program);
     command.arg("--homedir").arg(home).arg("--batch");
     command

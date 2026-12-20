@@ -28,7 +28,7 @@ fn execute() -> Result<u8, Error> {
         .map_err(|error| Error::Usage(error.to_string()))?
         .ok_or(missing)?;
     let context = Context::from_env().map_err(|error| Error::Usage(error.to_string()))?;
-    let session = super::node_session(&context)?;
+    let session = super::session(&context)?;
     let mut tool = command(&gpg, session.token(), env::args_os().skip(1));
     super::run(&context, &session, &mut tool)
 }

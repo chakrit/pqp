@@ -111,10 +111,30 @@ impl Running {
 #[test]
 #[ignore = "real GnuPG and Git using two pqp-agent processes"]
 fn git_signs_through_the_remote_keys_home() {
+    use base64ct::{Base64, Encoding};
+    use std::{
+        io::{Read, Write},
+        process::Stdio,
+    };
     let (mut server, s) = Node::new("holder");
     let (mut client, c) = Node::new("desk");
     let holder = setup(&server, 8035, true);
     let desk = setup(&client, 8034, false);
+    for root in [&holder, &desk] {
+        let path = root.join("config/pqp/agent.toml");
+        let config = fs::read_to_string(&path).unwrap().replace(
+            "[local]",
+            "[openssh]\nprogram-dir='/usr/bin'\n[local]\naskers=['job']\napprovers=['git']",
+        );
+        fs::write(path, config).unwrap();
+    }
+    run(
+        &desk,
+        "ssh-keygen",
+        &["-q", "-t", "ed25519", "-N", "", "-f", "job"],
+    );
+    let job = fs::read_to_string(desk.join("job.pub")).unwrap();
+    let blob = job.split_whitespace().nth(1).unwrap();
     for (program, arg) in [
         ("gpg", "--version"),
         ("git", "--version"),
@@ -213,8 +233,34 @@ fn git_signs_through_the_remote_keys_home() {
         &["--homedir", "asking", "--batch", "--import", "public.pgp"],
     );
     run(&desk, "gpgconf", &["--homedir", "asking", "--kill", "all"]);
+    let public = Base64::encode_string(&run(
+        &holder,
+        "gpg",
+        &[
+            "--batch",
+            "--export-options",
+            "export-minimal",
+            "--export",
+            &format!("{fpr}!"),
+        ],
+    ));
+    let handle = Base64::encode_string(&pqp::engine::gpg_handle(grip).unwrap());
     let enrollments = format!(
         "{s}\n{c}
+[[key]]
+name='job'
+[[key.version]]
+algorithm='ed25519'
+form='sshsig'
+public='{blob}'
+handle='{blob}'
+[[key]]
+name='git'
+[[key.version]]
+algorithm='curve'
+form='openpgp'
+public='{public}'
+handle='{handle}'
 [[algorithm]]
 label='curve'
 [algorithm.engine.gpg]
@@ -227,12 +273,39 @@ key='files'
 nodes=['holder']
 [[policy.rule]]
 askers=['node/desk']
-keys=['git','files']
-operations=['sign','decrypt']
+keys=['git']
+operations=['sign']
+nodes=['holder']
+[[policy.rule]]
+askers=['job']
+receivers=['desk']
+keys=['git']
+operations=['sign']
+nodes=['holder']
+[[policy.rule]]
+askers=['node/desk']
+keys=['files']
+operations=['decrypt']
+approval=['git']
+nodes=['holder']
+[[policy.rule]]
+askers=['node/holder']
+keys=['git']
+operations=['approve']
 nodes=['holder']
 "
     );
-    fleet(&mut server, &enrollments);
+    let authority = fleet(&mut server, &enrollments);
+    let ban = format!(
+        "format=1\nserial=2\nissued='2026-12-20T00:00:00Z'\nprevious='{}'\nban=['curve']",
+        server.log.digest()
+    );
+    fs::write(holder.join("ban.toml"), &ban).unwrap();
+    fs::write(
+        holder.join("ban.sigs"),
+        common::sign(&authority, &ban, &[0, 1, 2]),
+    )
+    .unwrap();
     client.join(&server.log.digest());
     let mut signer = Running::start(server);
     signer.wait(&["engines"], "gpg");
@@ -273,17 +346,102 @@ nodes=['holder']
     run(&desk, "git", &["verify-commit", "HEAD"]);
     run(&desk, "git", &["tag", "-s", "-m", "signed", "release"]);
     run(&desk, "git", &["verify-tag", "release"]);
+    check(
+        command(&desk, "git")
+            .env("PQP_ASKER", "job")
+            .env("PQP_ASKER_KEY", desk.join("job"))
+            .args(["commit", "--allow-empty", "-S", "-m", "pinned"])
+            .output()
+            .unwrap(),
+    );
+    run(&desk, "git", &["verify-commit", "HEAD"]);
     run(&desk, "git-crypt", &["init"]);
     run(&desk, "git-crypt", &["add-gpg-user", "--trusted", fpr]);
     run(&desk, "git-crypt", &["lock"]);
-    run(&desk, "git-crypt", &["unlock"]);
+    let mut owner = command(&holder, "script")
+        .args(["-qefc", &format!("{AGENT} approve"), "/dev/null"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    signer.wait(&["status"], "\"surface\": true");
+    for decision in ["deny", "approve", "revoke"] {
+        let mut pending = command(&desk, "git-crypt")
+            .arg("unlock")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut prompt = Vec::new();
+        let channel = owner.stdout.as_mut().unwrap();
+        while !prompt.ends_with(b"approve? [y/N] ") {
+            use rustix::event::{PollFd, PollFlags, poll};
+            let mut fds = [PollFd::new(channel, PollFlags::IN)];
+            if poll(
+                &mut fds,
+                Some(&rustix::event::Timespec {
+                    tv_sec: 1,
+                    tv_nsec: 0,
+                }),
+            )
+            .unwrap()
+                == 0
+            {
+                if pending.try_wait().unwrap().is_some() {
+                    let result = pending.wait_with_output().unwrap();
+                    panic!(
+                        "unlock finished without a prompt: {}",
+                        String::from_utf8_lossy(&result.stderr)
+                    );
+                }
+                continue;
+            }
+            let mut chunk = [0; 1024];
+            let count = channel.read(&mut chunk).unwrap();
+            assert!(count > 0, "owner terminal disconnected");
+            prompt.extend_from_slice(&chunk[..count]);
+        }
+        let shown = String::from_utf8(prompt).unwrap();
+        assert!(
+            shown.contains("files") && shown.contains("node/desk") && shown.contains("decrypt")
+        );
+        if decision == "revoke" {
+            run(&holder, AGENT, &["fleet", "submit", "ban.toml"]);
+            signer.wait(&["status"], "\"surface\": false");
+            assert!(!pending.wait_with_output().unwrap().status.success());
+            break;
+        }
+        owner
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(if decision == "deny" { b"n\n" } else { b"y\n" })
+            .unwrap();
+        let result = pending.wait_with_output().unwrap();
+        if decision == "deny" {
+            assert!(!result.status.success());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("approval-denied"));
+        } else {
+            check(result);
+            run(&desk, "git-crypt", &["lock"]);
+        }
+    }
+    drop(owner.stdin.take());
+    let _ = owner.kill();
+    let _ = owner.wait();
     let decrypted = String::from_utf8(run(
         &holder,
         AGENT,
         &["record", "--key", "files", "--status", "done"],
     ))
     .unwrap();
-    assert!(decrypted.contains("decrypt"));
+    assert_eq!(
+        decrypted
+            .lines()
+            .filter(|line| line.contains("\tdecrypt\t") && line.ends_with("\tgit"))
+            .count(),
+        1
+    );
     let rows = String::from_utf8(run(
         &holder,
         AGENT,
@@ -291,6 +449,7 @@ nodes=['holder']
     ))
     .unwrap();
     assert_eq!(rows.lines().filter(|l| l.contains("node/desk")).count(), 2);
+    assert!(rows.contains("\tjob\tsign\t"));
     assert!(!desk.join("keys/private-keys-v1.d").exists());
 }
 

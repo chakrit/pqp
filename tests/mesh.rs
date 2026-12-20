@@ -409,6 +409,93 @@ fn refused(rt: &Runtime, envelope: &Envelope, expected: Reason) {
 }
 
 #[test]
+fn approve_requires_a_valid_inner_request_and_an_unsatisfied_rule() {
+    let (mut node, enrollment) = Node::new("second");
+    step_fleet(
+        &mut node,
+        &format!(
+            "{enrollment}
+[[key]]
+name='release'
+[[key.version]]
+algorithm='test'
+form='sshsig'
+public='eA=='
+handle='eA=='
+[[policy.rule]]
+askers=['node/second']
+keys=['release']
+operations=['approve']
+nodes=['second']"
+        ),
+    );
+    let signer = active(&node);
+    let mut approval = step(&node, "second", "second");
+    let inner = approval.sign(&signer).unwrap();
+    approval.id = request::new_id().unwrap();
+    approval.operation = Operation::Approve;
+    approval.dialect = Dialect::Sshsig;
+    approval.input = serde_json::to_vec(&inner).unwrap();
+    let (_dir, rt) = performer(node);
+    refused(
+        &rt,
+        &approval.sign(&signer).unwrap(),
+        Reason::ApproveNotRequired,
+    );
+    approval.id = request::new_id().unwrap();
+    approval.input = b"{}".to_vec();
+    refused(
+        &rt,
+        &approval.sign(&signer).unwrap(),
+        Reason::ApproveInvalid,
+    );
+}
+
+#[test]
+fn approval_cannot_run_without_an_eligible_attached_owner() {
+    let (mut node, enrollment) = Node::new("second");
+    fleet(
+        &mut node,
+        &format!(
+            "{enrollment}
+[[algorithm]]
+label='test'
+[algorithm.engine.openssh]
+names=['example']
+[[key]]
+name='release'
+[[key.version]]
+algorithm='test'
+form='sshsig'
+public='eA=='
+handle='eA=='
+[[policy.custody]]
+key='release'
+nodes=['second']
+[[policy.rule]]
+askers=['node/second']
+keys=['release']
+operations=['sign']
+approval=['release']
+[[policy.rule]]
+askers=['node/second']
+keys=['release']
+operations=['approve']"
+        ),
+    );
+    let signer = active(&node);
+    let mut outer = step(&node, "second", "second");
+    let inner = outer.sign(&signer).unwrap();
+    outer.id = request::new_id().unwrap();
+    outer.operation = Operation::Approve;
+    outer.dialect = Dialect::Sshsig;
+    outer.input = serde_json::to_vec(&inner).unwrap();
+    let (_dir, rt) = performer(node);
+    refused(&rt, &inner, Reason::NoApprover);
+    refused(&rt, &outer.sign(&signer).unwrap(), Reason::NoSurface);
+}
+
+#[test]
 fn a_pin_needs_a_verification_engine_only_while_its_version_is_allowed() {
     let (mut node, enrollment) = Node::new("second");
     let pin = "[[key]]

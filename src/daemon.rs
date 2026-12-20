@@ -29,6 +29,7 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub struct Runtime {
+    pub(crate) surface: crate::approval::Surface,
     pub(crate) context: Context,
     pub(crate) writer: Writer,
     pub(crate) record: crate::record::Record,
@@ -123,6 +124,7 @@ impl State {
             .iter()
             .map(serde_json::to_value)
             .collect::<Result<_, _>>()?;
+        self.adverts.surface = rt.surface.attached() && self.has_approver(rt);
         let msg = self.adverts.issue(
             &self.log,
             key,
@@ -137,6 +139,7 @@ impl State {
     }
     fn activate(&mut self, rt: &Runtime, key: NodeKey) -> io::Result<()> {
         rt.sessions.clear();
+        rt.surface.clear();
         self.deliveries.clear();
         self.outgoing.clear();
         self.active = None;
@@ -292,7 +295,7 @@ impl State {
         Ok(
             json!({"type":"status","node":self.name.as_ref().map(NodeName::as_str),"anchor":self.log.digest_at(0),
             "fleet":Position::of(&self.log),"fleet-keys":self.log.authorities(),"held":self.log.held(),
-            "forks":self.log.forks(),"diverged":diverged,"peers":peers,"surface":false,
+            "forks":self.log.forks(),"diverged":diverged,"peers":peers,"surface":rt.surface.attached(),
             "engines":self.engine.engines,"algorithms":self.algorithms(rt)?,"warnings":warnings}),
         )
     }
@@ -380,6 +383,7 @@ impl State {
         self.outgoing.clear();
         self.deliveries.clear();
         rt.sessions.clear();
+        rt.surface.clear();
         self.workloads.clear();
     }
 
@@ -393,6 +397,9 @@ impl State {
 }
 
 impl Runtime {
+    pub fn surface_changed(&self) -> io::Result<()> {
+        self.state().publish(self)
+    }
     pub fn open(
         context: &Context,
         writer: Writer,
@@ -410,6 +417,7 @@ impl Runtime {
         let record = crate::record::Record::recover(context, &writer, OffsetDateTime::now_utc())?;
         let state = Mutex::new(State::new(log, &settings, engine));
         let rt = Self {
+            surface: crate::approval::Surface::default(),
             context: context.clone(),
             writer,
             record,
@@ -507,20 +515,13 @@ impl Runtime {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
                 let from = session.peer.clone();
-                let response =
-                    self.execute(from.as_str(), &raw, OffsetDateTime::now_utc, |step| {
-                        use crate::{link::Wait, perform::Execution, request::Reason};
-                        let log = self.state().log.clone();
-                        let Ok(at) = NodeName::parse(&step.request.performer) else {
-                            return Execution::NotStarted(Reason::Malformed);
-                        };
-                        if session.waiting(&log, Wait::Engine, &at).is_err() {
-                            return Execution::NotStarted(Reason::CutOff);
-                        }
-                        session
-                            .while_waiting(|| Ok(self.dispatch(step)))
-                            .unwrap_or(Execution::NotStarted(Reason::CutOff))
-                    })?;
+                let response = self.execute_waiting(
+                    from.as_str(),
+                    &raw,
+                    OffsetDateTime::now_utc,
+                    crate::perform::Progress::Peer(&mut session),
+                    |step| self.dispatch(step),
+                )?;
                 let current = self.state().log.clone();
                 let sent = session.reply(&current, &response.reply);
                 if let Some((receiver, envelope, reply)) = response.delivery {
@@ -532,16 +533,12 @@ impl Runtime {
                 return sent;
             }
             Incoming::Deliver(session, envelope, reply) => {
-                let current = {
-                    let mut state = self.state();
-                    if !session.current(&state.log) {
-                        return Err(io::ErrorKind::PermissionDenied.into());
-                    }
-                    state
-                        .receive(session.peer.as_str(), &envelope, &reply)
-                        .map_err(io::Error::other)?;
-                    state.log.clone()
-                };
+                if !session.current(&self.state().log) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                self.accept_delivery(session.peer.as_str(), &envelope, &reply)
+                    .map_err(io::Error::other)?;
+                let current = self.state().log.clone();
                 return session.delivered(&current);
             }
         };
@@ -676,8 +673,7 @@ impl Runtime {
         let request = env.decode().map_err(io::Error::other)?;
         if self.state().name.as_ref() == Some(&name) {
             return self
-                .state()
-                .receive(receiver, env, reply)
+                .accept_delivery(receiver, env, reply)
                 .map_err(io::Error::other);
         }
         let (session, _slot) = self.connect(&name)?;
@@ -804,7 +800,7 @@ impl Runtime {
             |token, stream| self.sessions.bind(token, stream).ok(),
             |session| {
                 if session.live() {
-                    self.listed(dialect)
+                    self.listed(dialect, session)
                 } else {
                     Vec::new()
                 }

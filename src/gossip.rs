@@ -160,6 +160,7 @@ impl Message {
 
 #[derive(Default)]
 pub struct Table {
+    pub(crate) surface: bool,
     entries: BTreeMap<NodeName, Entry>,
     tried: BTreeMap<NodeName, Position>,
     sequence: u64,
@@ -194,7 +195,7 @@ impl Table {
             issued: issued.format(&Rfc3339).map_err(io::Error::other)?,
             fleet: Position::of(log),
             addresses,
-            surface: false,
+            surface: self.surface,
             engines,
             custody,
         };

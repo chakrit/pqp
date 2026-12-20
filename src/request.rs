@@ -544,7 +544,21 @@ fn verify_name(
         return Err(Reason::SignatureInvalid);
     }
 
-    let node = node.ok_or(Reason::NoEngineForForm)?;
+    let Some(node) = node else {
+        let message = signed::bytes(kind, payload);
+        for pin in log
+            .pins()
+            .into_iter()
+            .filter(|pin| pin.key == name && log.allowed(pin.algorithm))
+        {
+            let signature = signatures
+                .iter()
+                .find(|s| s.version == version(pin.handle))
+                .ok_or(Reason::SignatureMissing)?;
+            signed::verify_pin(&pin, &message, &signature.value)?;
+        }
+        return Ok(());
+    };
     let signer = NodeName::parse(node).map_err(|_| Reason::AskerUnknown)?;
     if !log.verifies_node(&signer, &signed::bytes(kind, payload), signatures) {
         return Err(Reason::SignatureInvalid);
@@ -634,9 +648,14 @@ impl Reply {
                 .as_ref()
                 .is_some_and(|key| log.pinned(&key.name));
             let approvers = envelope.approvers(log).map_err(|_| Reason::AnswerInvalid)?;
+            // The direct reply carries the performer's signed verdict. Only a
+            // delivery includes the updated envelope with collected approvals.
             if !request.fleet.current(log)
                 || !log.enrolled(&request.receiver)
-                || log.policy().judge(request, pinned, &approvers) != Verdict::Allowed
+                || matches!(
+                    log.policy().judge(request, pinned, &approvers),
+                    Verdict::Refused(_)
+                )
             {
                 return Err(Reason::AnswerInvalid);
             }

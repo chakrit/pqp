@@ -23,6 +23,8 @@ pub enum Endpoint {
     Agent,
     Approval,
     Gpg,
+    Ssh,
+    SessionSsh,
 }
 
 impl Endpoint {
@@ -41,6 +43,8 @@ impl Endpoint {
             Self::Agent => "agent.sock",
             Self::Approval => "approval.sock",
             Self::Gpg => "S.gpg-agent",
+            Self::Ssh => "ssh-agent.sock",
+            Self::SessionSsh => "agent",
         }
     }
 }
@@ -395,20 +399,28 @@ pub fn query(context: &Context, request: Request) -> Result<Value, Error> {
 impl Runtime {
     // Runtime::open is also used by the in-memory mesh. Only run owns listeners.
     pub(crate) fn bind_workloads(self: &Arc<Self>) -> io::Result<()> {
-        *self.workload_owner.lock().expect("workload owner") = Arc::downgrade(self);
+        *self.sessions.owner.lock().expect("workload owner") = Arc::downgrade(self);
         self.resume_workloads()
     }
 
     pub(crate) fn resume_workloads(&self) -> io::Result<()> {
-        let owner = self.workload_owner.lock().expect("workload owner");
+        let owner = self.sessions.owner.lock().expect("workload owner");
         if owner.strong_count() == 0 {
             return Ok(());
         }
         let snapshot = {
             let state = self.state();
+            let available = |kind| {
+                state
+                    .engine
+                    .engines
+                    .iter()
+                    .any(|engine| engine.kind == kind)
+            };
             if state.active.is_none()
                 || !state.workloads.is_empty()
-                || (self.settings.gpg.is_some() && state.engine.engines.is_empty())
+                || (self.settings.gpg.is_some() && !available(Kind::Gpg))
+                || (self.settings.openssh.is_some() && !available(Kind::Openssh))
             {
                 return Ok(());
             }
@@ -445,6 +457,17 @@ impl Runtime {
             })?);
         }
         if self.settings.local.allow_node {
+            if self.settings.openssh.is_some() {
+                let runtime = owner.clone();
+                let socket = BindLocalSocket {
+                    endpoint: Endpoint::Ssh,
+                }
+                .run(&self.context)?;
+                sockets.push(socket.serve(&self.context, move |stream| {
+                    let node = runtime.upgrade().ok_or(io::ErrorKind::NotConnected)?;
+                    node.serve_ssh(stream, None)
+                })?);
+            }
             let runtime = owner.clone();
             let socket = BindLocalSocket {
                 endpoint: Endpoint::Node,
@@ -553,6 +576,85 @@ mod tests {
         assert_eq!(std::fs::read(path).expect("preserved"), b"unrelated");
     }
 
+    fn ssh_node(allow_node: bool) -> (tempfile::TempDir, Arc<Runtime>) {
+        let (dir, mut node) = inactive_node();
+        let settings = &mut Arc::get_mut(&mut node).expect("sole owner").settings;
+        settings.local.allow_node = allow_node;
+        settings.openssh = Some(crate::config::OpenSsh::default());
+        let key = NodeKey::generate(&[SignAlgorithm::Ed25519]).expect("key");
+        let versions = key.signing_public_keys();
+        let mut state = node.state();
+        state.active = Some(key.activate(&versions).expect("active identity"));
+        state.engine.engines.push(crate::engine::Inventory {
+            kind: Kind::Openssh,
+            data: Some("OpenSSH".into()),
+            keys: None,
+            stream: false,
+            algorithms: Box::default(),
+        });
+        drop(state);
+        node.bind_workloads().expect("listen");
+        (dir, node)
+    }
+
+    #[test]
+    #[ignore = "binds Unix sockets in the contract job"]
+    fn standing_ssh_requires_node_permission_and_an_openssh_engine() {
+        let (_dir, denied) = ssh_node(false);
+        assert!(
+            !denied
+                .context
+                .runtime_directory
+                .join("ssh-agent.sock")
+                .exists()
+        );
+        let (_dir, allowed) = ssh_node(true);
+        let path = allowed.context.runtime_directory.join("ssh-agent.sock");
+        let mut client = UnixStream::connect(&path).expect("standing socket");
+        check_ssh(&mut client);
+        let _failure = allowed.state().suspend(&allowed, key::Error::History);
+        assert!(!path.exists());
+        assert_eq!(client.read(&mut [0]).expect("revoked"), 0);
+    }
+
+    fn check_ssh(client: &mut UnixStream) {
+        client
+            .write_all(&[0, 0, 0, 1, 17])
+            .expect("unsupported request");
+        let mut reply = [0; 5];
+        client.read_exact(&mut reply).expect("agent reply");
+        assert_eq!(reply, [0, 0, 0, 1, 5]);
+    }
+
+    #[test]
+    #[ignore = "binds Unix sockets in the contract job"]
+    fn session_socket_and_clients_close_only_with_their_own_front() {
+        let (_dir, node) = ssh_node(true);
+        let connect = || {
+            let front = FrontSession::open(&node.context, String::new(), None, Box::default())
+                .expect("session");
+            let path = front.ssh_socket().expect("private socket");
+            assert!(path.starts_with(node.context.runtime_directory.join("sessions")));
+            let mut tool = UnixStream::connect(path).expect("ssh");
+            check_ssh(&mut tool);
+            (front, tool)
+        };
+        let (mut first, mut client) = connect();
+        let (mut second, mut other) = connect();
+        assert_ne!(first.ssh_socket(), second.ssh_socket());
+        first.close();
+        assert_eq!(first.channel.read(&mut [0]).expect("session ended"), 0);
+        assert_eq!(client.read(&mut [0]).expect("tool disconnected"), 0);
+        assert!(!first.ssh_socket().expect("first socket").exists());
+        check_ssh(&mut other);
+        check_ssh(
+            &mut UnixStream::connect(node.context.runtime_directory.join("ssh-agent.sock"))
+                .expect("standing"),
+        );
+        second.close();
+        assert_eq!(second.channel.read(&mut [0]).expect("session ended"), 0);
+    }
+
     #[test]
     #[ignore = "binds a Unix socket in the contract job"]
     fn activated_workloads_close_sessions_and_remove_endpoints_on_suspension() {
@@ -565,6 +667,13 @@ mod tests {
         node.state().active = Some(key.activate(&versions).expect("active identity"));
         node.resume_workloads().expect("activated");
         node.resume_workloads().expect("already listening");
+        assert!(
+            !node
+                .context
+                .runtime_directory
+                .join("ssh-agent.sock")
+                .exists()
+        );
         let mut session = FrontSession::open(&node.context, String::new(), None, Box::default())
             .expect("session");
         let _failure = node.state().suspend(&node, key::Error::History);
@@ -631,7 +740,8 @@ mod tests {
     #[test]
     #[ignore = "uses Unix socket pairs in the contract job"]
     fn signing_reply_is_consumed_once_and_only_by_the_session_that_requested_it() {
-        let sessions = Sessions::default();
+        let (_dir, node) = ssh_node(false);
+        let sessions = &node.sessions;
         let (mut front, server) = UnixStream::pair().expect("control");
         let (tool, _peer) = UnixStream::pair().expect("tool");
         let allowed = [KeyName::parse("work").expect("key")];
@@ -647,6 +757,10 @@ mod tests {
                 scope.spawn(|| sessions.serve_pinned(server, &allowed, |_| Ok(vec![pin.clone()])));
             let session = receive::<Value>(&mut front).expect("session");
             assert_eq!(session["versions"], json!([pin]));
+            let path =
+                std::path::Path::new(session["ssh-socket"].as_str().expect("private socket"));
+            let mut ssh = UnixStream::connect(path).expect("pinned SSH client");
+            check_ssh(&mut ssh);
             let binding = sessions
                 .bind(session["token"].as_str().expect("token"), &tool)
                 .expect("bind");
@@ -666,6 +780,8 @@ mod tests {
             send(&mut front, &answer).expect("duplicate");
             front.shutdown(Shutdown::Write).expect("end");
             assert!(worker.join().expect("worker").is_err());
+            assert!(!path.exists());
+            assert_eq!(ssh.read(&mut [0]).expect("pinned tool disconnected"), 0);
         });
     }
 

@@ -125,13 +125,11 @@ impl Catalog {
         handle: &[u8],
         input: &[u8],
     ) -> bool {
-        if dialect == Dialect::GpgAgent {
-            return gpg::valid_step(operation, handle, input);
+        match dialect {
+            Dialect::GpgAgent => gpg::valid_step(operation, handle, input),
+            Dialect::SshAgent => openssh::valid_step(operation, handle, input),
+            _ => false,
         }
-        input
-            .strip_prefix(operation.label().as_bytes())
-            .and_then(|b| b.strip_prefix(&[0]))
-            == Some(handle)
     }
 
     pub fn find(&self, kind: Kind, handle: &[u8]) -> Option<&Key> {

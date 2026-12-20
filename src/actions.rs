@@ -6,6 +6,7 @@ mod append_fleet_statement;
 pub(crate) mod append_record_entry;
 mod bind_local_socket;
 pub mod call_gpg_agent;
+pub mod call_ssh_agent;
 mod clear_held_statement;
 mod dial_node;
 mod directory;

@@ -20,7 +20,7 @@ use std::{
     io,
     net::{Shutdown, TcpStream},
     sync::{
-        Arc, Mutex, MutexGuard, Weak,
+        Arc, Mutex, MutexGuard,
         mpsc::{self, RecvTimeoutError, SyncSender},
     },
     thread,
@@ -36,7 +36,6 @@ pub struct Runtime {
     pub(crate) settings: Settings,
     slots: Slots,
     pub(crate) sessions: control::Sessions,
-    pub(crate) workload_owner: Mutex<Weak<Self>>,
     cache: Mutex<actions::call_gpg_agent::Cache>,
     state: Mutex<State>,
 }
@@ -377,7 +376,7 @@ impl State {
     fn stop_workloads(&mut self, rt: &Runtime) {
         self.active = None;
         self.name = None;
-        if rt.settings.gpg.is_some() {
+        if rt.settings.gpg.is_some() || rt.settings.openssh.is_some() {
             self.engine = Catalog::default();
         }
         self.outgoing.clear();
@@ -424,7 +423,6 @@ impl Runtime {
             settings,
             slots: Slots::default(),
             sessions: control::Sessions::default(),
-            workload_owner: Mutex::default(),
             cache: Mutex::default(),
             state,
         };
@@ -744,9 +742,9 @@ impl Runtime {
     }
 
     fn collect_inventory(&self) -> io::Result<()> {
-        let Some(config) = &self.settings.gpg else {
+        if self.settings.gpg.is_none() && self.settings.openssh.is_none() {
             return Ok(());
-        };
+        }
         let snapshot = {
             let state = self.state();
             if state.active.is_none() {
@@ -755,7 +753,27 @@ impl Runtime {
             state.log.clone()
         };
         let mut cache = self.cache.lock().expect("inventory");
-        let result = actions::call_gpg_agent::inventory(config, &mut cache);
+        let gpg = self
+            .settings
+            .gpg
+            .as_ref()
+            .map(|config| actions::call_gpg_agent::inventory(config, &mut cache));
+        let ssh = self
+            .settings
+            .openssh
+            .as_ref()
+            .map(actions::call_ssh_agent::inventory);
+        let mut catalog = Catalog::default();
+        let mut result = Ok(());
+        for side in [gpg, ssh].into_iter().flatten() {
+            match side {
+                Ok(part) => {
+                    catalog.engines.extend(part.engines);
+                    catalog.keys.extend(part.keys);
+                }
+                Err(e) => result = Err(e),
+            }
+        }
         let mut state = self.state();
         if !Arc::ptr_eq(&snapshot, &state.log) {
             return Ok(());
@@ -763,7 +781,6 @@ impl Runtime {
         let Some(name) = state.name.clone() else {
             return Ok(());
         };
-        let catalog = result.as_ref().cloned().unwrap_or_default();
         if catalog != state.engine {
             let custody = actions::read_custody(
                 &self.context,
@@ -777,7 +794,7 @@ impl Runtime {
             state.custody = custody;
             state.publish(self)?;
         }
-        result.map(|_| ())
+        result
     }
 
     pub(crate) fn serve_gpg(&self, socket: std::os::unix::net::UnixStream) -> io::Result<()> {
@@ -800,16 +817,23 @@ impl Runtime {
             |token, stream| self.sessions.bind(token, stream).ok(),
             |session| {
                 if session.live() {
-                    self.listed(dialect, session)
+                    self.listed(dialect, Some(session))
+                        .into_iter()
+                        .map(|(_, handle)| handle)
+                        .collect()
                 } else {
                     Vec::new()
                 }
             },
             |session, operation, handle, input| {
-                let result =
-                    self.ask_for(Some(session), dialect, operation, handle, input, |step| {
-                        self.dispatch(step)
-                    });
+                let result = self.ask_for(
+                    (Some(session), ""),
+                    dialect,
+                    operation,
+                    handle,
+                    input,
+                    |step| self.dispatch(step),
+                );
                 let notice = match &result {
                     Err(reason) => Some((*reason, reason.label())),
                     Ok((outcome, _)) if outcome.reason != crate::request::Reason::None => {

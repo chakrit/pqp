@@ -100,7 +100,7 @@ impl Runtime {
         r: &Request,
         progress: &mut Progress<'_>,
         now: OffsetDateTime,
-        cause: &mut Option<Reason>,
+        cause: &mut Option<&'static str>,
     ) -> Result<Vec<String>, Reason> {
         let log = self.state().log.clone();
         check_position(&log, &r.fleet)?;
@@ -214,7 +214,7 @@ impl Runtime {
                             }
                             Reason::None => (),
                             other => {
-                                *cause = Some(other);
+                                *cause = Some(other.label());
                                 return Err(Reason::NoApprover);
                             }
                         }

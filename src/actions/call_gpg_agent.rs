@@ -107,7 +107,7 @@ fn remaining(until: Instant) -> io::Result<Duration> {
         .ok_or_else(|| ErrorKind::TimedOut.into())
 }
 
-fn connect_agent(path: &Path, until: Instant) -> io::Result<UnixStream> {
+pub(super) fn connect_agent(path: &Path, until: Instant) -> io::Result<UnixStream> {
     // The accept queue can be full before we have a connected stream.
     let addr = SocketAddrUnix::new(path)?;
     #[cfg(target_os = "linux")]
@@ -522,9 +522,9 @@ fn replay(
 }
 
 // Partial transfers share one deadline across the entire step or inventory cycle.
-struct Timed<'a> {
-    stream: &'a UnixStream,
-    until: Instant,
+pub(super) struct Timed<'a> {
+    pub(super) stream: &'a UnixStream,
+    pub(super) until: Instant,
 }
 
 impl Read for Timed<'_> {

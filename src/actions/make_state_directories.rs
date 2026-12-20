@@ -8,7 +8,14 @@ use std::io::ErrorKind;
 pub struct Writer {
     state: Directory,
     fleet: Directory,
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // A concurrent tool spawn may retain the descriptor until exec.
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Writer {
@@ -27,6 +34,19 @@ impl Writer {
 
 pub struct MakeStateDirectories;
 
+#[cfg(test)]
+#[test]
+fn writer_releases_its_lock_even_while_a_child_inherits_the_descriptor() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap();
+    let context = Context::new(path.join("state"), path.join("runtime"));
+    let writer = MakeStateDirectories.run(&context).unwrap();
+    let _inherited = writer.lock.try_clone().unwrap();
+    assert!(MakeStateDirectories.run(&context).is_err());
+    drop(writer);
+    assert!(MakeStateDirectories.run(&context).is_ok());
+}
+
 impl MakeStateDirectories {
     pub fn run(&self, context: &Context) -> Result<Writer, Error> {
         let state = Directory::open(&context.state_directory, Access::Create)?;
@@ -40,10 +60,6 @@ impl MakeStateDirectories {
         let fleet = state.child("fleet", access)?;
         fleet.child("fork", access)?;
         fleet.child("held", access)?;
-        Ok(Writer {
-            state,
-            fleet,
-            _lock: lock,
-        })
+        Ok(Writer { state, fleet, lock })
     }
 }

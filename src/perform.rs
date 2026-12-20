@@ -19,6 +19,7 @@ pub(crate) use consent::Progress;
 pub enum Execution {
     NotStarted(Reason),
     SigningFailed,
+    AgentFailed(&'static str),
     Done(zeroize::Zeroizing<Vec<u8>>),
     Failed(zeroize::Zeroizing<Vec<u8>>),
     Timeout,
@@ -145,7 +146,7 @@ fn judge<'a>(
     }
 }
 struct ResultLine<'a> {
-    cause: Option<Reason>,
+    cause: Option<&'static str>,
     bytes: &'a [u8],
     id: &'a str,
     reason: Reason,
@@ -174,7 +175,7 @@ impl ResultLine<'_> {
             detail: if status == Status::Done {
                 String::new()
             } else if let Some(cause) = self.cause {
-                format!("{} on {} ({})", self.reason, name.as_str(), cause.label())
+                format!("{} on {} ({cause})", self.reason, name.as_str())
             } else {
                 format!("{} on {}", self.reason, name.as_str())
             },
@@ -199,23 +200,64 @@ impl Runtime {
                 return Execution::NotStarted(reason);
             }
         }
-        match (&self.settings.gpg, step.request.dialect) {
-            (Some(gpg), Dialect::GpgAgent) => crate::actions::call_gpg_agent::perform(gpg, step),
-            _ => Execution::Timeout,
+        match (
+            step.request.dialect,
+            &self.settings.gpg,
+            &self.settings.openssh,
+        ) {
+            (Dialect::GpgAgent, Some(gpg), _) => crate::actions::call_gpg_agent::perform(gpg, step),
+            (Dialect::SshAgent, _, Some(ssh)) => crate::actions::call_ssh_agent::perform(ssh, step),
+            _ => Execution::NotStarted(Reason::NoEngine),
         }
+    }
+
+    pub(crate) fn serve_ssh(
+        &self,
+        socket: std::os::unix::net::UnixStream,
+        binding: Option<crate::control::Binding>,
+    ) -> io::Result<()> {
+        if binding.is_none() && !self.settings.local.allow_node {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let binding = binding.as_ref();
+        let dialect = Dialect::SshAgent;
+        crate::engine::openssh::serve(
+            socket,
+            || self.listed(dialect, binding),
+            |handle, input, description| {
+                self.ask_for(
+                    (binding, description),
+                    dialect,
+                    Operation::Sign,
+                    handle,
+                    input,
+                    |step| self.dispatch(step),
+                )
+            },
+            |code, detail| {
+                if let Some(front) = binding {
+                    let _ = front.notice(code, detail);
+                } else {
+                    crate::daemon::diagnostic("warn", format_args!("{code}: {detail}"));
+                }
+            },
+        )
     }
 
     pub(crate) fn listed(
         &self,
         dialect: Dialect,
-        binding: &crate::control::Binding,
-    ) -> Vec<Vec<u8>> {
+        binding: Option<&crate::control::Binding>,
+    ) -> Vec<(String, Vec<u8>)> {
+        if binding.is_some_and(|b| !b.live()) {
+            return Vec::new();
+        }
         let mut state = self.state();
         state.refresh();
         let Some(local) = state.name.as_ref() else {
             return Vec::new();
         };
-        let asker = binding.asker().map_or_else(
+        let asker = binding.and_then(|b| b.asker()).map_or_else(
             || format!("node/{}", local.as_str()),
             |k| k.as_str().to_owned(),
         );
@@ -227,7 +269,8 @@ impl Runtime {
                 r.claim.dialect.as_ref() == dialect.label()
                     && r.standing == Standing::Usable
                     && [Operation::Sign, Operation::Decrypt].into_iter().any(|op| {
-                        (op != Operation::Sign || r.current)
+                        (op == Operation::Sign || dialect == Dialect::GpgAgent)
+                            && (op != Operation::Sign || r.current)
                             && state.log.permits(
                                 &asker,
                                 local.as_str(),
@@ -237,7 +280,12 @@ impl Runtime {
                             )
                     })
             })
-            .filter_map(|r| Base64::decode_vec(&r.claim.handle).ok())
+            .filter_map(|r| {
+                Some((
+                    r.claim.key.to_string(),
+                    Base64::decode_vec(&r.claim.handle).ok()?,
+                ))
+            })
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect()
@@ -251,11 +299,11 @@ impl Runtime {
         input: &[u8],
         engine: impl FnOnce(&Checked<'_>) -> Execution,
     ) -> Result<(Outcome, Option<Opened>), Reason> {
-        self.ask_for(None, dialect, operation, handle, input, engine)
+        self.ask_for((None, ""), dialect, operation, handle, input, engine)
     }
     pub(crate) fn ask_for(
         &self,
-        binding: Option<&crate::control::Binding>,
+        (binding, description): (Option<&crate::control::Binding>, &str),
         dialect: Dialect,
         operation: Operation,
         handle: &[u8],
@@ -325,7 +373,11 @@ impl Runtime {
                 receiver: local.as_str().into(),
                 expires: now + Duration::seconds(10),
                 fleet: position,
-                description: binding.map_or("", |b| b.description()).into(),
+                description: binding
+                    .map(|b| b.description())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(description)
+                    .into(),
                 parent: None,
             };
             let (envelope, wait) = {
@@ -552,6 +604,10 @@ impl Runtime {
                 match result {
                     Execution::NotStarted(reason) => (reason, None),
                     Execution::SigningFailed => (Reason::EngineFailed, None),
+                    Execution::AgentFailed(detail) => {
+                        cause = Some(detail);
+                        (Reason::EngineFailed, seal(&[0, 0, 0, 1, 5])?)
+                    }
                     Execution::Done(bytes) => (Reason::None, seal(&bytes)?),
                     Execution::Failed(bytes) => (Reason::EngineFailed, seal(&bytes)?),
                     Execution::Timeout => (Reason::EngineTimeout, None),

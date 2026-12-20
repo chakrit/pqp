@@ -1,5 +1,7 @@
 //! Real applications, isolated homes and two pqp-agent processes (testing.md, layer 6).
 pub mod common;
+#[path = "end_to_end/ssh.rs"]
+mod ssh;
 use common::{Node, fleet};
 use std::{
     fs,
@@ -377,16 +379,17 @@ nodes=['holder']
         while !prompt.ends_with(b"approve? [y/N] ") {
             use rustix::event::{PollFd, PollFlags, poll};
             let mut fds = [PollFd::new(channel, PollFlags::IN)];
-            if poll(
+            let ready = poll(
                 &mut fds,
                 Some(&rustix::event::Timespec {
                     tv_sec: 1,
                     tv_nsec: 0,
                 }),
-            )
-            .unwrap()
-                == 0
-            {
+            );
+            if ready == Err(rustix::io::Errno::INTR) {
+                continue;
+            }
+            if ready.unwrap() == 0 {
                 if pending.try_wait().unwrap().is_some() {
                     let result = pending.wait_with_output().unwrap();
                     panic!(

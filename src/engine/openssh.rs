@@ -1,9 +1,11 @@
-//! OpenSSH mesh signatures (openssh.md, duty 9).
+//! OpenSSH agent protocol and mesh signatures (openssh.md).
+pub(crate) mod agent;
 use crate::{
     actions::{Scratch, start_tool},
     config::OpenSsh,
     key::Pin,
 };
+pub use agent::{serve, valid_step};
 use base64ct::{Base64, Encoding};
 use std::{fs, io, path::Path, process::Command, str, time::Instant};
 
@@ -14,10 +16,8 @@ fn invalid() -> io::Error {
     )
 }
 
-fn key_type(blob: &[u8]) -> Option<&str> {
-    let (prefix, body) = blob.split_at_checked(4)?;
-    let length = u32::from_be_bytes(prefix.try_into().ok()?) as usize;
-    let name = body.get(..length)?;
+pub(crate) fn key_type(mut blob: &[u8]) -> Option<&str> {
+    let name = agent::field(&mut blob)?;
     if name.is_empty() || !name.iter().all(u8::is_ascii_graphic) {
         return None;
     }

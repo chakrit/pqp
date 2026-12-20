@@ -72,15 +72,24 @@ fn session(context: &Context) -> Result<FrontSession, Error> {
 }
 
 fn run(context: &Context, session: &FrontSession, command: &mut Command) -> Result<u8, Error> {
+    run_tool(context, session, command, "pqp").map(exit_status)
+}
+
+fn run_tool(
+    context: &Context,
+    session: &FrontSession,
+    command: &mut Command,
+    front: &str,
+) -> Result<ExitStatus, Error> {
     let mut child = StartTool {
         command: command.into(),
     }
     .run(context)?;
     thread::scope(|scope| {
-        let reader = scope.spawn(|| session.notifications(|text| eprintln!("pqp: {text}")));
+        let reader = scope.spawn(|| session.notifications(|text| eprintln!("{front}: {text}")));
         let result = loop {
             match child.try_wait() {
-                Ok(Some(status)) => break Ok(exit_status(status)),
+                Ok(Some(status)) => break Ok(status),
                 Ok(None) if reader.is_finished() => {
                     break Err(Error::Unavailable(
                         context

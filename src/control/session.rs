@@ -1,7 +1,9 @@
 //! Session admission, tool binding and signing through the original front.
 use super::{Endpoint, Error, Timed, Writes, invalid, receive, send, verify_peer};
 use crate::{
+    actions::BoundSocket,
     config::Context,
+    daemon::Runtime,
     fleet,
     key::Pin,
     link::Wait,
@@ -17,7 +19,7 @@ use std::{
     io::{self, Read},
     net::Shutdown,
     os::unix::net::UnixStream,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
@@ -28,6 +30,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Sessions {
+    pub(super) owner: Mutex<Weak<Runtime>>,
     active: Mutex<BTreeMap<String, Arc<Session>>>,
 }
 
@@ -37,6 +40,7 @@ struct Session {
     channel: UnixStream,
     writes: Writes,
     active: AtomicBool,
+    ssh: Mutex<Option<BoundSocket>>,
     tools: Mutex<Vec<Weak<UnixStream>>>,
     pending: Mutex<BTreeMap<String, mpsc::Sender<SignResult>>>,
 }
@@ -196,6 +200,7 @@ impl Sessions {
             channel: stream.try_clone()?,
             writes: Writes::default(),
             active: AtomicBool::new(false),
+            ssh: Mutex::default(),
             tools: Mutex::default(),
             pending: Mutex::default(),
         });
@@ -209,7 +214,10 @@ impl Sessions {
         }
         // Admission can inspect fleet state. Never hold the session map across it.
         let result = match grant() {
-            Ok(versions) => session.serve(&mut stream, &token, versions),
+            Ok(versions) => {
+                let owner = self.owner.lock().expect("workload owner").clone();
+                session.serve(&mut stream, &token, versions, owner)
+            }
             Err(code) => refuse(&mut stream, code, "session unavailable"),
         };
         session.close();
@@ -257,14 +265,20 @@ fn disconnect(stream: &UnixStream) {
 }
 
 impl Session {
-    fn serve(&self, stream: &mut UnixStream, token: &str, versions: Vec<Value>) -> io::Result<()> {
-        self.active.store(true, Ordering::Release);
+    fn serve(
+        &self,
+        stream: &mut UnixStream,
+        token: &str,
+        versions: Vec<Value>,
+        owner: Weak<Runtime>,
+    ) -> io::Result<()> {
+        let ssh_socket = self.open_ssh(owner, token)?;
         self.writes.send(
             stream,
             &Grant::Session {
                 token: token.into(),
                 versions,
-                ssh_socket: Value::Null,
+                ssh_socket,
             },
             Some(Instant::now() + SIGN_LIMIT),
         )?;
@@ -275,6 +289,30 @@ impl Session {
             return Err(invalid());
         }
         Ok(())
+    }
+
+    fn open_ssh(&self, owner: Weak<Runtime>, token: &str) -> io::Result<Value> {
+        let mut ssh = self.ssh.lock().expect("session socket");
+        if !super::live_channel(&self.channel, self.asker.is_some()) {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        self.active.store(true, Ordering::Release);
+        let Some(node) = owner
+            .upgrade()
+            .filter(|node| node.settings.openssh.is_some())
+        else {
+            return Ok(Value::Null);
+        };
+        let token = token.to_owned();
+        let (socket, path) = BoundSocket::session(&node.context, move |stream| {
+            let node = owner.upgrade().ok_or(io::ErrorKind::NotConnected)?;
+            let binding = node.sessions.bind(&token, &stream)?;
+            node.serve_ssh(stream, Some(binding))
+        })?;
+        *ssh = Some(socket);
+        Ok(Value::String(
+            path.into_os_string().into_string().map_err(|_| invalid())?,
+        ))
     }
 
     fn replies(&self, stream: &mut UnixStream) -> io::Result<()> {
@@ -304,8 +342,11 @@ impl Session {
     }
 
     fn close(&self) {
+        let mut ssh = self.ssh.lock().expect("session socket");
         self.active.store(false, Ordering::Release);
+        drop(ssh.take());
         disconnect(&self.channel);
+        drop(ssh);
         self.pending.lock().expect("signature requests").clear();
         let tools = std::mem::take(&mut *self.tools.lock().expect("tool lock"));
         for stream in tools.into_iter().filter_map(|tool| tool.upgrade()) {
@@ -402,6 +443,7 @@ struct Version {
 
 pub(crate) struct FrontSession {
     token: RequestId,
+    ssh_socket: Option<PathBuf>,
     pub(super) channel: UnixStream,
     asker: Option<KeyName>,
     references: Box<[PathBuf]>,
@@ -435,9 +477,25 @@ impl FrontSession {
                 versions,
                 ssh_socket,
             } => {
-                if versions.is_empty() != asker.is_none() || !ssh_socket.is_null() {
+                if versions.is_empty() != asker.is_none() {
                     return Err(invalid().into());
                 }
+                let ssh_socket = match ssh_socket {
+                    Value::Null => None,
+                    Value::String(path) => {
+                        let path = PathBuf::from(path);
+                        let private = path.parent().ok_or_else(invalid)?;
+                        if private.parent()
+                            != Some(context.runtime_directory.join("sessions").as_path())
+                            || private.file_name().is_none()
+                            || path != private.join(Endpoint::SessionSsh.filename())
+                        {
+                            return Err(invalid().into());
+                        }
+                        Some(path)
+                    }
+                    _ => return Err(invalid().into()),
+                };
                 let token = RequestId::parse(&token).map_err(|_| invalid())?;
                 let versions = versions
                     .into_iter()
@@ -446,6 +504,7 @@ impl FrontSession {
                     .map_err(|_| invalid())?;
                 Ok(Self {
                     token,
+                    ssh_socket,
                     channel,
                     asker,
                     references,
@@ -462,6 +521,10 @@ impl FrontSession {
 
     pub fn token(&self) -> &str {
         self.token.as_str()
+    }
+
+    pub(crate) fn ssh_socket(&self) -> Option<&Path> {
+        self.ssh_socket.as_deref()
     }
 
     pub fn endpoint(&self) -> Endpoint {

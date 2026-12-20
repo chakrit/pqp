@@ -726,22 +726,22 @@ program are captured by the test from the versions under test, not taken from th
 17. The description of an OpenSSH step names the sshsig namespace and the bound host
     key, when the step has them.
 
+## Verified with the Debian 13 package
+
+`tests/end_to_end/ssh.rs` exercises the local shape with a real server and a
+separate key holder. A key limited to the test destination signs on a fresh
+connection after replay of the session binding. A command-line `IdentityAgent`
+works with an unusable `SSH_AUTH_SOCK`. A jump through the front also succeeds.
+The remote command's exit status reaches the caller. The standing socket serves
+the host key, Git signing and `ssh-keygen -Y sign -U` with data on standard input.
+See `../vendor/openssh.md` for the tested package and scope.
+
 ## Not verified
 
 Each needs checking in the slice that builds it (`build-plan.md`, slices 7 to 9), and
 this file corrected where the check disagrees.
 
-- That `ssh` sends `session-bind@openssh.com` on the same `ssh-agent` connection as the
-  signing request and before it, and that it carries on when the reply is success
-  without the binding having been checked (memory; no bytes were captured). The step
-  layout with session bindings, and the limit of sixteen, depend on it.
-- That a real `ssh-agent` accepts a replayed binding on a fresh connection and then
-  signs with a destination-limited key. If it does not, such keys cannot be used through
-  pqp and decision 3 reduces to answering the extension with failure.
-- Which socket `ssh` uses when `-o IdentityAgent=` and `SSH_AUTH_SOCK` differ, and that
-  a `ProxyJump` child uses `SSH_AUTH_SOCK` (inference and a source reading, not run).
-- `ssh-keygen -Y sign -U` with the data on standard input (each part was run; the
-  combination was not).
+- Which socket a `ProxyJump` child chooses if the option and environment differ.
 - That `-o IdentityFile=none` stops the default key files being read, that `-F none`
   skips the system-wide file too, and that `BatchMode=yes` with
   `StrictHostKeyChecking=yes` fails an unknown host without writing anything (read
@@ -750,8 +750,7 @@ this file corrected where the check disagrees.
   probing an unknown program with `-G` unless `GIT_SSH_VARIANT=ssh` is set, and the
   `ssh-keygen` command lines `git` runs for SSH-format signing and verifying (memory).
   The rows of the option list that name `scp`, `sftp`, or `git` depend on it.
-- That `ssh` exits 255 for its own errors and otherwise with the remote command's
-  status (memory).
+- That `ssh` exits 255 for all its own errors.
 - That `sshd` signs again through the `ssh-agent` on rekey (memory), and that `sshd`,
   running as root, can open a socket in the node user's runtime directory.
 - What the real `ssh-agent` does after a `length` of 0 or above its limit: no reply was

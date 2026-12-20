@@ -22,6 +22,7 @@ pub struct BoundSocket {
     listener: UnixListener,
     pub(super) file: SocketFile,
     serving: Option<Serving>,
+    private: Option<tempfile::TempDir>,
 }
 
 struct Serving {
@@ -57,11 +58,34 @@ impl BindLocalSocket {
             listener,
             file,
             serving: None,
+            private: None,
         })
     }
 }
 
 impl BoundSocket {
+    pub(crate) fn session(
+        context: &Context,
+        handle: impl Fn(UnixStream) -> io::Result<()> + Send + Sync + 'static,
+    ) -> io::Result<(Self, std::path::PathBuf)> {
+        let sessions = Directory::open(&context.runtime_directory, Access::Existing)
+            .and_then(|runtime| runtime.child("sessions", Access::Create))
+            .map_err(io::Error::other)?;
+        let private = tempfile::Builder::new()
+            .permissions(Permissions::from_mode(0o700))
+            .prefix("")
+            .rand_bytes(16)
+            .tempdir_in(&sessions.path)?;
+        let local = Context::new(context.state_directory.to_path_buf(), private.path().into());
+        let endpoint = Endpoint::SessionSsh;
+        let path = private.path().join(endpoint.filename());
+        let mut socket = BindLocalSocket { endpoint }
+            .run(&local)?
+            .serve(&local, handle)?;
+        socket.private = Some(private);
+        Ok((socket, path))
+    }
+
     pub fn accept(&self) -> io::Result<UnixStream> {
         let (stream, _) = self.listener.accept()?;
         verify_peer(&stream)?;
@@ -96,6 +120,12 @@ impl Drop for BoundSocket {
             diagnostic("error", "workload listener panicked");
         }
         if let Err(error) = self.file.remove(&service.context) {
+            diagnostic("error", error);
+        }
+        // Leave a replacement or unrelated file alone.
+        if let Some(private) = self.private.take()
+            && let Err(error) = fs::remove_dir(private.keep())
+        {
             diagnostic("error", error);
         }
     }

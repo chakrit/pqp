@@ -290,6 +290,9 @@ fn active(node: &Node) -> ActiveNodeKey {
         .unwrap()
 }
 
+// A framed SSH_AGENTC_SIGN_REQUEST for blob "x", empty data and flags zero.
+const SSH_SIGN: &[u8] = b"\0\0\0\x0e\x0d\0\0\0\x01x\0\0\0\0\0\0\0\0";
+
 fn step(node: &Node, asker: &str, receiver: &str) -> Request {
     Request {
         id: request::new_id().unwrap(),
@@ -300,7 +303,7 @@ fn step(node: &Node, asker: &str, receiver: &str) -> Request {
         }),
         operation: Operation::Sign,
         dialect: Dialect::SshAgent,
-        input: b"sign\0x".to_vec(),
+        input: SSH_SIGN.to_vec(),
         performer: "second".into(),
         receiver: receiver.into(),
         expires: OffsetDateTime::now_utc().replace_nanosecond(0).unwrap()
@@ -559,7 +562,7 @@ fn custody_history_and_inventory_block_dispatch_before_the_engine_runs() {
             Dialect::SshAgent,
             Operation::Sign,
             b"x",
-            b"sign\0x",
+            SSH_SIGN,
             |_| unreachable!()
         ),
         Err(Reason::NoPerformer)
@@ -652,7 +655,7 @@ fn local_step_reserves_only_valid_signatures_and_never_repeats_an_effect() {
         Err(Reason::NoSuchKey)
     ));
     let (signed, answer) = rt
-        .ask(Dialect::SshAgent, Operation::Sign, b"x", b"sign\0x", |_| {
+        .ask(Dialect::SshAgent, Operation::Sign, b"x", SSH_SIGN, |_| {
             Execution::Done(b"ok".to_vec().into())
         })
         .unwrap();

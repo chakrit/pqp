@@ -1072,6 +1072,23 @@ Checked: `cargo info <crate>` on ga42 and `https://crates.io/api/v1/crates/<crat
 | Whether using `ssh-key` 0.7.0's public API requires the caller to use a procedural     | memory: not required                  |
 | macro                                                                                  |                                       |
 
+## Debian 13 contract checks
+
+The container in `tests/images/openssl-3.5` ran the Debian OpenSSH client and
+server packages `1:10.0p1-7+deb13u4` on 2026-12-20. Dagu run
+`pqp-1220-1a-s8contract3` exercised these cases.
+
+- With `ssh-add -H destinations -h root@local login`, the client authenticated
+  both directly and after the adapter replayed the binding on a new connection.
+  The server presented the host key in the destinations file.
+- A working `-o IdentityAgent` took precedence over a nonexistent socket in the
+  environment. Both clients returned 23 for `exit 23`.
+- A public `HostKey` worked with `HostKeyAgent`. The server and socket owner ran
+  under the same UID. The test did not force a rekey.
+- `ssh-keygen -Y sign -U` read standard input and produced a signature accepted
+  by `ssh-keygen -Y verify`. The adapter test exercised `ssh-add -T` with the
+  generated Ed25519, three ECDSA and RSA keys.
+
 ## Not verified
 
 - Item 1: the exact `ssh -Q key` output of 10.6p2 (only the default algorithm list was

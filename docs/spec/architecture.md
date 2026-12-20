@@ -202,6 +202,36 @@ permission to perform an operation.
   locally and restrict who may read it. A compromised holder or stream endpoint
   can misuse what it already possesses. Revocation only limits future access.
 
+## Cluster updates
+
+Target behavior. During an update the old and new clusters are separate. Each
+node has a thin local proxy that routes work to a controller. The controller
+performs the work. Controllers for both clusters may coexist on a node. State
+is continuous across the handoff. The new cluster may shut down old clusters.
+
+On each node, the old controller stops accepting requests before giving up the
+state lock. The replacement must acquire that lock and complete the startup
+checks in `agent.md`, including custody and single-use history, before the proxy
+routes work to it. If the handoff breaks, that node stays unavailable until
+recovery succeeds. The two controllers never write concurrently. Changing the
+custody writer to a different node still requires the handoff in `keys.md`.
+
+The owner's concern about failed security-critical updates was recorded on 2026-12-20.
+
+> what's the best way? consider that interrupted operations may also mean an
+> insecure system as well
+
+If the replacement cannot safely take over, mark the affected cluster vulnerable,
+alert an operator and refuse new work. An operation already underway may proceed
+to a safe stopping point only when the flaw permits those steps. Otherwise
+withhold the result, preserve the record and treat any uncertain effect as
+unknown. Never retry it automatically. The dispatch and release checks in
+`requests.md` still apply.
+
+An outdated returning node updates itself before serving. Its absence does
+not block the rest of the cluster. An operation requiring a key available
+only on that node remains unavailable.
+
 ## A request
 
 A request is a JSON document, signed as the exact bytes that were sent. It carries:

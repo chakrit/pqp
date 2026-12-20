@@ -133,8 +133,9 @@ advertisements and accept only recovery traffic and administrative queries.
 During suspension skip normal inventory, tool sockets, workload sessions and gossip.
 Resume the remaining startup checks before enabling them after recovery.
 
-`run` has no shutdown procedure: when the process ends, connections drop and the other
-ends treat that as the mesh failure it is. On restart apply "Target state ownership".
+For a planned update follow "Cluster updates" in `architecture.md`. If the process
+ends unexpectedly, connections drop and peers treat that as a mesh failure.
+On restart apply "Target state ownership".
 
 Diagnostics go to standard error, one line each: time, a level (`info`, `warn`,
 `error`), and text.
@@ -456,6 +457,6 @@ conversation. Nothing in `pqp-agent` changes for it.
 6. The isolated owner surface handles approval and nested consent as distinct
    decisions. A surface is replaceable through the same conversation.
 7. Inventory is polled every 5 seconds.
-8. `run` has no shutdown procedure.
+8. Recovery after a crash relies on the durable state of the node.
 9. Fleet drafts default to the serial in the current directory, and payloads default to
    a sibling file named after the draft. Both commands create a new file.

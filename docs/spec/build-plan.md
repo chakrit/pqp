@@ -28,7 +28,7 @@ A slice adds only what it names. Later slices are not prepared for.
 | 1a | Key loading and test hygiene  | 439500b |
 | 2  | Fleet log                     | 95c81c2 |
 | 3  | Connections                   | 19792d3 |
-| 4  | Gossip and the key table      |         |
+| 4  | Gossip and the key table      | ca2a6d0 |
 | 5  | Requests, policy, the record  |         |
 | 6  | GnuPG key steps               |         |
 | 7  | Approval and asker keys       |         |
@@ -75,9 +75,19 @@ historical slice 1 result predates these checks.
   `pqp-1220-1a-s3build2` compiled all three Linux binaries in 6m09s with Rust
   and Cargo 1.100.0 and cargo-zigbuild 0.22.1. The linker ignored a deprecated
   optimization setting.
-- [ ] **4 — local and custody boundaries.** Separate control endpoints before
+- [x] **4 — local and custody boundaries, ca2a6d0.** Separate control endpoints before
   exposing any mutations. Derive current signing versions from writer history.
   Test missing advertisements, unauthorized local access and recovery after restart.
+  Dagu `pqp-1220-1a-s4test3` compiled in 6m03s with Rust and Cargo 1.100.0.
+  Clippy 0.1.100 and 122 tests passed. Unit tests took 1.12 s, mesh tests
+  5.25 s and other integrations 0.00 s, a total of 6.37 s (6.36 s over budget).
+  `pqp-1220-1a-s4contract3` compiled in 4m27s with Rust and Cargo 1.100.1
+  and OpenSSL 3.5.10. Four tests passed, including the socket lifecycle and
+  two real agent processes listing both nodes on ports 8031 and 8032. Image
+  sha256:3e4e812e22fa892c65f33d01edb7e6801adffe598531b824e8a0d90a4f50d985.
+  `pqp-1220-1a-s4build3` built the three Linux binaries in 5m19s with Rust and
+  Cargo 1.100.0 and cargo-zigbuild 0.22.1. The linker ignored a deprecated
+  optimization setting.
 - [ ] **5 — request lifetime.** Import a remote public seal key from enrollment.
   Enforce receiver policy, atomic acceptance, dispatch and release checks. Test
   concurrent duplicates, lost replies, failed sync and unauthorized delivery.

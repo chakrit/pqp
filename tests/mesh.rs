@@ -1,5 +1,7 @@
 //! link.md, "Fleet exchange" and "Identity".
 pub mod common;
+#[path = "mesh/streams.rs"]
+mod streams;
 use base64ct::{Base64, Encoding};
 use common::{Node, fleet, sign};
 use pqp::{

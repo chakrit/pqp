@@ -88,6 +88,17 @@ impl<W: Wire> Protected<W> {
         self.transcript
     }
 
+    pub(super) fn stream_split(self) -> io::Result<(Reader<W>, SenderHalf<W>, W, Instant)> {
+        if let Some(error) = self.write_error {
+            return Err(error);
+        }
+        let control = self.wire.writer()?.ok_or(io::ErrorKind::Unsupported)?;
+        let writer = self.wire.writer()?.ok_or(io::ErrorKind::Unsupported)?;
+        let last = self.last_write;
+        let (read, write) = self.split(writer);
+        Ok((read, write, control, last))
+    }
+
     pub(super) fn split(self, wire: W) -> (Reader<W>, SenderHalf<W>) {
         (
             Reader {

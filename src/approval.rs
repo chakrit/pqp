@@ -45,8 +45,8 @@ struct Pending {
     purpose: String,
     request: String,
     digest: String,
-    approver: String,
-    version: String,
+    approver: Option<String>,
+    version: Option<String>,
     algorithm: String,
     expires: String,
 }
@@ -76,7 +76,9 @@ impl Pending {
     }
 
     fn matches(&self, digest: &str, approver: &str, version: &str) -> bool {
-        self.digest == digest && self.approver == approver && self.version == version
+        self.digest == digest
+            && self.approver.as_deref() == Some(approver)
+            && self.version.as_deref() == Some(version)
     }
 }
 
@@ -160,14 +162,22 @@ impl Owner {
     }
 
     fn ask(&self, prompt: Arc<Pending>, expires: OffsetDateTime) -> Result<(), Reason> {
+        self.ask_while(prompt, expires, || true)
+    }
+    fn ask_while(
+        &self,
+        prompt: Arc<Pending>,
+        expires: OffsetDateTime,
+        live: impl Fn() -> bool,
+    ) -> Result<(), Reason> {
         let (reply, wait) = mpsc::channel();
         {
             let mut pending = self.pending.lock().expect("owner challenges");
             if pending.contains_key(&prompt.n)
                 || pending.values().any(|entry| {
-                    entry
-                        .prompt
-                        .matches(&prompt.digest, &prompt.approver, &prompt.version)
+                    entry.prompt.digest == prompt.digest
+                        && entry.prompt.approver == prompt.approver
+                        && entry.prompt.version == prompt.version
                 })
             {
                 return Err(Reason::ApprovalInvalid);
@@ -180,7 +190,7 @@ impl Owner {
                 },
             );
         }
-        let result = self.wait_for_decision(&prompt, expires, wait);
+        let result = self.wait_for_decision(&prompt, expires, wait, live);
         if let Err(reason) = result {
             let entry = self
                 .pending
@@ -191,6 +201,7 @@ impl Owner {
                 match reason {
                     Reason::ApprovalDenied => self.settled(&prompt, "denied", None),
                     Reason::ApprovalTimeout => self.settled(&prompt, "expired", None),
+                    Reason::CutOff => self.settled(&prompt, "failed", Some("cut-off".into())),
                     _ => self.close(),
                 }
             }
@@ -203,6 +214,7 @@ impl Owner {
         prompt: &Pending,
         expires: OffsetDateTime,
         wait: mpsc::Receiver<bool>,
+        live: impl Fn() -> bool,
     ) -> Result<(), Reason> {
         let remaining = || {
             Duration::try_from(expires - OffsetDateTime::now_utc())
@@ -221,12 +233,20 @@ impl Owner {
                 io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => Reason::ApprovalTimeout,
                 _ => Reason::NoSurface,
             })?;
-        let approved = wait
-            .recv_timeout(remaining()?)
-            .map_err(|error| match error {
-                mpsc::RecvTimeoutError::Timeout => Reason::ApprovalTimeout,
-                mpsc::RecvTimeoutError::Disconnected => Reason::NoSurface,
-            })?;
+        let approved = loop {
+            if !live() {
+                return Err(Reason::CutOff);
+            }
+            let mut timeout = remaining()?;
+            if prompt.purpose == "nested" {
+                timeout = timeout.min(Duration::from_millis(50));
+            }
+            match wait.recv_timeout(timeout) {
+                Ok(consent) => break consent,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Reason::NoSurface),
+            }
+        };
         if OffsetDateTime::now_utc() >= expires {
             return Err(Reason::ApprovalTimeout);
         }
@@ -329,8 +349,8 @@ impl Surface {
             purpose: "approval".into(),
             request: Base64::encode_string(bytes),
             digest: digest(bytes),
-            approver: approver.into(),
-            version: version.into(),
+            approver: Some(approver.into()),
+            version: Some(version.into()),
             algorithm: algorithm.into(),
             expires: request
                 .expires
@@ -357,6 +377,57 @@ impl Surface {
                     .is_ok_and(|at| at > OffsetDateTime::now_utc())
                 && live_channel(&connection.channel, true)
         })
+    }
+
+    pub(crate) fn nested<T>(
+        &self,
+        bytes: &[u8],
+        algorithm: String,
+        until: OffsetDateTime,
+        live: impl Fn() -> bool,
+        sign: impl FnOnce() -> Result<T, Reason>,
+    ) -> Result<T, Reason> {
+        let owner = self
+            .owner
+            .lock()
+            .expect("surface")
+            .clone()
+            .ok_or(Reason::NoSurface)?;
+        let request = parse(bytes).map_err(|_| Reason::Malformed)?;
+        let expires = until.min(request.expires);
+        let n = request::new_id()?;
+        let prompt = Arc::new(Pending {
+            n: n.clone(),
+            purpose: "nested".into(),
+            request: Base64::encode_string(bytes),
+            digest: digest(bytes),
+            approver: None,
+            version: None,
+            algorithm,
+            expires: expires.format(&Rfc3339).map_err(|_| Reason::Malformed)?,
+        });
+        owner.ask_while(prompt.clone(), expires, &live)?;
+        let current = || {
+            live()
+                && OffsetDateTime::now_utc() < expires
+                && live_channel(&owner.channel, true)
+                && owner
+                    .pending
+                    .lock()
+                    .expect("nested consent")
+                    .get(&n)
+                    .is_some_and(|entry| {
+                        Arc::ptr_eq(&entry.prompt, &prompt)
+                            && matches!(entry.state, Consent::Approved)
+                    })
+        };
+        let result = if current() {
+            sign().and_then(|value| current().then_some(value).ok_or(Reason::CutOff))
+        } else {
+            Err(Reason::CutOff)
+        };
+        self.settle(&n, result.as_ref().map(|_| ()).map_err(|e| *e));
+        result
     }
 
     pub fn settle(&self, n: &str, result: Result<(), Reason>) {
@@ -386,26 +457,29 @@ fn escaped(text: &str) -> String {
 
 fn render(prompt: &Pending) -> io::Result<String> {
     let raw = Base64::decode_vec(&prompt.request).map_err(|_| invalid())?;
-    if digest(&raw) != prompt.digest
-        || prompt.purpose != "approval"
-        || RequestId::parse(&prompt.n).is_err()
-        || KeyName::parse(&prompt.approver).is_err()
-        || VersionId::parse(&prompt.version).is_err()
-    {
+    if digest(&raw) != prompt.digest || RequestId::parse(&prompt.n).is_err() {
         return Err(invalid());
     }
     let request = parse(&raw)?;
-    if prompt.deadline()? != request.expires {
-        return Err(invalid());
-    }
+    let identity = match (prompt.purpose.as_str(), &prompt.approver, &prompt.version) {
+        ("approval", Some(name), Some(version))
+            if KeyName::parse(name).is_ok()
+                && VersionId::parse(version).is_ok()
+                && prompt.deadline()? == request.expires =>
+        {
+            format!("approver  {}  version {}", escaped(name), escaped(version))
+        }
+        ("nested", None, None)
+            if request.parent.is_some() && prompt.deadline()? <= request.expires =>
+        {
+            format!("serving node  {}", escaped(&request.receiver))
+        }
+        _ => return Err(invalid()),
+    };
     let mut lines = vec![
         format!("purpose  {}", escaped(&prompt.purpose)),
         format!("digest  {}", escaped(&prompt.digest)),
-        format!(
-            "approver  {}  version {}",
-            escaped(&prompt.approver),
-            escaped(&prompt.version)
-        ),
+        identity,
         format!("asker  {}", escaped(&request.asker)),
         format!("operation  {}", request.operation.label()),
         format!("dialect  {}", request.dialect.label()),
@@ -468,7 +542,12 @@ pub fn terminal(context: &Context) -> io::Result<()> {
         if !shown && let Some(prompt) = queue.front() {
             let display = render(prompt)?;
             if prompt.deadline()? > OffsetDateTime::now_utc() {
-                write!(tty, "\n{display}\napprove? [y/N] ")?;
+                let question = if prompt.purpose == "nested" {
+                    "sign this nested request?"
+                } else {
+                    "approve?"
+                };
+                write!(tty, "\n{display}\n{question} [y/N] ")?;
                 tty.flush()?;
                 shown = true;
             }
@@ -555,6 +634,29 @@ mod tests {
             "approver":"owner","version":"44444444444444444444444444444444",
             "algorithm":"ed25519","expires":"2099-01-01T00:00:00Z"
         })
+    }
+
+    #[test]
+    fn nested_prompt_identifies_the_parent_and_requires_a_distinct_purpose() {
+        let mut prompt = pending();
+        let mut request =
+            parse(&Base64::decode_vec(prompt["request"].as_str().unwrap()).unwrap()).unwrap();
+        let parent = digest(b"stream");
+        request.parent = Some(parent.clone());
+        let raw = serde_json::to_vec(&request).unwrap();
+        prompt["digest"] = digest(&raw).into();
+        prompt["request"] = Base64::encode_string(&raw).into();
+        prompt["purpose"] = "nested".into();
+        prompt["approver"] = Value::Null;
+        prompt["version"] = Value::Null;
+        let Message::Pending(mut p) = serde_json::from_value(prompt).expect("nested challenge")
+        else {
+            panic!()
+        };
+        let text = render(&p).expect("display");
+        assert!(text.contains(&parent) && text.contains("serving node  desk"));
+        p.purpose = "approval".into();
+        assert!(render(&p).is_err());
     }
 
     #[test]
@@ -724,6 +826,51 @@ mod tests {
                 settled,
                 json!({"type":"settled","n":prompt["n"],"result":"signed"})
             );
+            let mut step = parse(&raw).unwrap();
+            step.parent = Some(digest(b"parent"));
+            let bytes = serde_json::to_vec(&step).unwrap();
+            let live = std::sync::atomic::AtomicBool::new(true);
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            use std::sync::atomic::Ordering::SeqCst;
+            for (verdict, expected, result) in [
+                ("approve", Ok(()), "signed"),
+                ("deny", Err(Reason::ApprovalDenied), "denied"),
+                ("disconnect", Err(Reason::CutOff), "failed"),
+            ] {
+                let waiting = std::thread::scope(|nested| {
+                    let waiter = nested.spawn(|| {
+                        surface.nested(
+                            &bytes,
+                            "ed25519".into(),
+                            OffsetDateTime::now_utc() + crate::link::stream::NESTED_SIGN_LIMIT,
+                            || live.load(SeqCst),
+                            || {
+                                calls.fetch_add(1, SeqCst);
+                                Ok(())
+                            },
+                        )
+                    });
+                    let challenge: Value = receive(&mut owner).unwrap();
+                    assert_eq!(challenge["purpose"], "nested");
+                    assert_eq!(challenge["digest"], digest(&bytes));
+                    if verdict == "disconnect" {
+                        live.store(false, SeqCst);
+                    } else {
+                        send(
+                            &mut owner,
+                            &json!({"type":"decision","n":challenge["n"],
+                            "purpose":"nested","digest":challenge["digest"],"verdict":verdict}),
+                        )
+                        .unwrap();
+                    }
+                    let settled: Value = receive(&mut owner).unwrap();
+                    assert_eq!(settled["n"], challenge["n"]);
+                    assert_eq!(settled["result"], result);
+                    waiter.join().unwrap()
+                });
+                assert_eq!(waiting, expected);
+                assert_eq!(calls.load(SeqCst), 1);
+            }
             send(&mut owner, &consent).expect("duplicate");
             owner.shutdown(Shutdown::Write).expect("end");
             assert!(reader.join().expect("reader").is_err());

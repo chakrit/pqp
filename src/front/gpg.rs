@@ -17,17 +17,20 @@ pub fn main() -> ExitCode {
 }
 
 fn execute() -> Result<u8, Error> {
-    let stream = || Error::Refused("no-engine: streams unavailable".into());
-    let missing = match env::var("PQP_SHAPE").as_deref() {
-        Err(env::VarError::NotPresent) => stream(),
-        Ok("key-step") => Error::Usage("key-step requires [gpg] in agent.toml".into()),
-        Ok("stream") => return Err(stream()),
+    let context = Context::from_env().map_err(|error| Error::Usage(error.to_string()))?;
+    let stream = || super::stream::run(&context, crate::name::Dialect::Gpg);
+    let local = match env::var("PQP_SHAPE").as_deref() {
+        Err(env::VarError::NotPresent) => false,
+        Ok("key-step") => true,
+        Ok("stream") => return stream(),
         _ => return Err(Error::Usage("PQP_SHAPE must be key-step or stream".into())),
     };
-    let gpg = Gpg::load_front()
-        .map_err(|error| Error::Usage(error.to_string()))?
-        .ok_or(missing)?;
-    let context = Context::from_env().map_err(|error| Error::Usage(error.to_string()))?;
+    let Some(gpg) = Gpg::load_front().map_err(|error| Error::Usage(error.to_string()))? else {
+        if local {
+            return Err(Error::Usage("key-step requires [gpg] in agent.toml".into()));
+        }
+        return stream();
+    };
     let session = super::session(&context)?;
     let mut tool = command(&gpg, session.token(), env::args_os().skip(1));
     super::run(&context, &session, &mut tool)

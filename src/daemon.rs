@@ -29,6 +29,9 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub struct Runtime {
+    pub(crate) streams: crate::link::stream::Registry,
+    pub(crate) stream_slots: crate::link::stream::Slots,
+    pub(crate) isolate: Option<crate::perform::stream::Isolate>,
     pub(crate) surface: crate::approval::Surface,
     pub(crate) context: Context,
     pub(crate) writer: Writer,
@@ -137,6 +140,7 @@ impl State {
         Ok(())
     }
     fn activate(&mut self, rt: &Runtime, key: NodeKey) -> io::Result<()> {
+        rt.streams.shutdown_all();
         rt.sessions.clear();
         rt.surface.clear();
         self.deliveries.clear();
@@ -374,6 +378,7 @@ impl State {
     }
 
     fn stop_workloads(&mut self, rt: &Runtime) {
+        rt.streams.shutdown_all();
         self.active = None;
         self.name = None;
         if rt.settings.gpg.is_some() || rt.settings.openssh.is_some() {
@@ -417,6 +422,9 @@ impl Runtime {
         let state = Mutex::new(State::new(log, &settings, engine));
         let rt = Self {
             surface: crate::approval::Surface::default(),
+            streams: Default::default(),
+            stream_slots: Default::default(),
+            isolate: None,
             context: context.clone(),
             writer,
             record,
@@ -508,6 +516,7 @@ impl Runtime {
         })?;
         let session = match incoming {
             Incoming::Gossip(session) => session,
+            Incoming::Stream(session, raw) => return self.receive_stream(session, &raw),
             Incoming::Request(mut session, raw) => {
                 if !session.current(&self.state().log) {
                     return Err(io::ErrorKind::PermissionDenied.into());

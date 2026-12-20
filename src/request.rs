@@ -198,7 +198,7 @@ mod utc {
     }
 }
 
-mod binary {
+pub(crate) mod binary {
     use base64ct::{Base64, Encoding};
     use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
 
@@ -380,7 +380,7 @@ impl Request {
     }
 }
 
-fn signature_limits(signatures: &[MeshSignature]) -> bool {
+pub(crate) fn signature_limits(signatures: &[MeshSignature]) -> bool {
     signatures.len() <= SIGNATURES_MAX
         && signatures
             .iter()

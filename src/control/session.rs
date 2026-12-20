@@ -1,4 +1,5 @@
 //! Session admission, tool binding and signing through the original front.
+use super::stream::{self, Invocation, StreamInput, Terminal};
 use super::{Endpoint, Error, Timed, Writes, invalid, receive, send, verify_peer};
 use crate::{
     actions::BoundSocket,
@@ -6,8 +7,11 @@ use crate::{
     daemon::Runtime,
     fleet,
     key::Pin,
-    link::Wait,
-    name::{KeyName, NodeName, RequestId, SignatureForm},
+    link::{
+        Wait,
+        stream::{Frame, NESTED_SIGN_LIMIT, Sender},
+    },
+    name::{Dialect, KeyName, NodeName, Operation, RequestId, SignatureForm},
     request::{self, DESCRIPTION_MAX, Reason},
     signed::{self, MeshSignature},
 };
@@ -34,10 +38,22 @@ pub struct Sessions {
     active: Mutex<BTreeMap<String, Arc<Session>>>,
 }
 
+enum Source {
+    Front {
+        channel: UnixStream,
+        streaming: bool,
+    },
+    Nested {
+        sender: Arc<Sender>,
+        parent: String,
+        dialect: Dialect,
+    },
+}
+
 struct Session {
+    source: Source,
     asker: Option<KeyName>,
     description: Box<str>,
-    channel: UnixStream,
     writes: Writes,
     active: AtomicBool,
     ssh: Mutex<Option<BoundSocket>>,
@@ -47,6 +63,49 @@ struct Session {
 
 type SignResult = Result<Vec<MeshSignature>, Reason>;
 const SIGN_LIMIT: Duration = Duration::from_secs(5);
+
+pub struct Nested<'a> {
+    sessions: &'a Sessions,
+    session: Arc<Session>,
+    token: String,
+    path: Option<PathBuf>,
+}
+
+impl Nested<'_> {
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+    pub fn ssh_socket(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+    pub fn answer(&self) -> impl Fn(Frame) -> io::Result<()> + Send + Sync + 'static + use<> {
+        let session = Arc::downgrade(&self.session);
+        move |frame| {
+            let (n, result) = match frame {
+                Frame::Signed { n, signatures } => (n, Ok(signatures)),
+                Frame::Unsigned { n, .. } => (n, Err(Reason::AskerSigningFailed)),
+                _ => return Err(invalid()),
+            };
+            // The stream transport has already matched n. A timed-out or
+            // cancelled tool call may have removed its waiter in the meantime.
+            if let Some(session) = session.upgrade() {
+                let _ = session.answer(&n, result);
+            }
+            Ok(())
+        }
+    }
+}
+
+impl Drop for Nested<'_> {
+    fn drop(&mut self) {
+        self.session.close();
+        self.sessions
+            .active
+            .lock()
+            .expect("session lock")
+            .remove(&self.token);
+    }
+}
 
 // Keep the shutdown handle only while this tool connection is bound.
 #[derive(Clone)]
@@ -58,7 +117,18 @@ pub struct Binding {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Open {
-    Session { asker: Value, description: String },
+    Session {
+        asker: Value,
+        description: String,
+    },
+    Stream {
+        asker: Value,
+        description: String,
+        dialect: crate::name::Dialect,
+        argv: Vec<String>,
+        #[serde(deserialize_with = "Option::deserialize")]
+        terminal: Option<Terminal>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,34 +177,50 @@ enum Answer {
     },
 }
 
-fn opening(stream: &mut impl Read) -> io::Result<(Value, String)> {
-    let Open::Session { asker, description } = receive(stream)?;
+fn opening(stream: &mut impl Read) -> io::Result<(Value, String, Option<Invocation>)> {
+    let (asker, description, invocation) = match receive(stream)? {
+        Open::Session { asker, description } => (asker, description, None),
+        Open::Stream {
+            asker,
+            description,
+            dialect,
+            argv,
+            terminal,
+        } => (
+            asker,
+            description,
+            Some(Invocation {
+                dialect,
+                input: StreamInput { argv, terminal },
+            }),
+        ),
+    };
     if description.len() > DESCRIPTION_MAX || description.chars().any(char::is_control) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    Ok((asker, description))
+    Ok((asker, description, invocation))
 }
 
-pub(super) fn node_description(stream: &mut impl Read) -> io::Result<String> {
-    let (asker, description) = opening(stream)?;
+pub(super) fn node_description(stream: &mut impl Read) -> io::Result<(String, Option<Invocation>)> {
+    let (asker, description, invocation) = opening(stream)?;
     if !asker.is_null() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    Ok(description)
+    Ok((description, invocation))
 }
 
 pub(super) fn pinned_description(
     stream: &mut impl Read,
     allowed: &[KeyName],
-) -> io::Result<(KeyName, String)> {
-    let (asker, description) = opening(stream)?;
+) -> io::Result<(KeyName, String, Option<Invocation>)> {
+    let (asker, description, invocation) = opening(stream)?;
     let name = asker
         .as_str()
         .filter(|text| !text.starts_with("node/"))
         .and_then(|text| KeyName::parse(text).ok())
         .filter(|name| allowed.contains(name))
         .ok_or(io::ErrorKind::PermissionDenied)?;
-    Ok((name, description))
+    Ok((name, description, invocation))
 }
 
 fn refuse(stream: &mut UnixStream, code: Reason, text: &str) -> io::Result<()> {
@@ -148,15 +234,71 @@ fn refuse(stream: &mut UnixStream, code: Reason, text: &str) -> io::Result<()> {
 }
 
 impl Sessions {
+    pub fn nested(
+        &self,
+        request: &request::Request,
+        parent: String,
+        sender: Arc<Sender>,
+    ) -> io::Result<Nested<'_>> {
+        if request.operation != Operation::Stream {
+            return Err(invalid());
+        }
+        let dialect = match request.dialect {
+            Dialect::Gpg => Dialect::GpgAgent,
+            Dialect::Ssh => Dialect::SshAgent,
+            _ => return Err(invalid()),
+        };
+        let asker = KeyName::parse(&request.asker).map_err(|_| invalid())?;
+        let session = Arc::new(Session {
+            source: Source::Nested {
+                sender,
+                parent,
+                dialect,
+            },
+            asker: Some(asker),
+            description: request.description.clone().into(),
+            writes: Writes::default(),
+            active: AtomicBool::new(true),
+            ssh: Mutex::default(),
+            tools: Mutex::default(),
+            pending: Mutex::default(),
+        });
+        let token = self.insert(&session)?;
+        let mut nested = Nested {
+            sessions: self,
+            session,
+            token,
+            path: None,
+        };
+        if dialect == Dialect::SshAgent {
+            let owner = self.owner.lock().expect("workload owner").clone();
+            let path = nested.session.open_ssh(owner, &nested.token)?;
+            nested.path = Some(PathBuf::from(
+                path.as_str().ok_or(io::ErrorKind::NotConnected)?,
+            ));
+        }
+        Ok(nested)
+    }
+
+    fn insert(&self, session: &Arc<Session>) -> io::Result<String> {
+        let token = request::new_id().map_err(io::Error::other)?;
+        let mut active = self.active.lock().expect("session lock");
+        if active.contains_key(&token) {
+            return Err(invalid());
+        }
+        active.insert(token.clone(), session.clone());
+        Ok(token)
+    }
+
     pub fn serve(&self, mut stream: UnixStream, allowed: impl FnOnce() -> bool) -> io::Result<()> {
-        let description = match node_description(&mut stream) {
+        let (description, invocation) = match node_description(&mut stream) {
             Ok(description) => description,
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 return refuse(&mut stream, Reason::Malformed, "invalid node session");
             }
             Err(error) => return Err(error),
         };
-        self.register(stream, description, None, || {
+        self.register(stream, description, None, invocation, || {
             allowed().then(Vec::new).ok_or(Reason::StateChanged)
         })
     }
@@ -167,7 +309,7 @@ impl Sessions {
         allowed: &[KeyName],
         grant: impl FnOnce(&KeyName) -> Result<Vec<Value>, Reason>,
     ) -> io::Result<()> {
-        let (asker, description) = match pinned_description(&mut stream, allowed) {
+        let (asker, description, invocation) = match pinned_description(&mut stream, allowed) {
             Ok(open) => open,
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 return refuse(
@@ -178,7 +320,7 @@ impl Sessions {
             }
             Err(error) => return Err(error),
         };
-        self.register(stream, description, Some(asker.clone()), || {
+        self.register(stream, description, Some(asker.clone()), invocation, || {
             let versions = grant(&asker)?;
             if versions.is_empty() {
                 return Err(Reason::NoAllowedVersion);
@@ -192,31 +334,32 @@ impl Sessions {
         mut stream: UnixStream,
         description: String,
         asker: Option<KeyName>,
+        invocation: Option<Invocation>,
         grant: impl FnOnce() -> Result<Vec<Value>, Reason>,
     ) -> io::Result<()> {
         let session = Arc::new(Session {
+            source: Source::Front {
+                channel: stream.try_clone()?,
+                streaming: invocation.is_some(),
+            },
             asker,
             description: description.into(),
-            channel: stream.try_clone()?,
             writes: Writes::default(),
             active: AtomicBool::new(false),
             ssh: Mutex::default(),
             tools: Mutex::default(),
             pending: Mutex::default(),
         });
-        let token = request::new_id().map_err(io::Error::other)?;
-        {
-            let mut active = self.active.lock().expect("session lock");
-            if active.contains_key(&token) {
-                return Err(invalid());
-            }
-            active.insert(token.clone(), Arc::clone(&session));
-        }
+        let token = self.insert(&session)?;
         // Admission can inspect fleet state. Never hold the session map across it.
         let result = match grant() {
             Ok(versions) => {
                 let owner = self.owner.lock().expect("workload owner").clone();
-                session.serve(&mut stream, &token, versions, owner)
+                if let Some(invocation) = invocation {
+                    session.serve_stream(stream, versions, invocation, owner)
+                } else {
+                    session.serve(&mut stream, &token, versions, owner)
+                }
             }
             Err(code) => refuse(&mut stream, code, "session unavailable"),
         };
@@ -226,6 +369,15 @@ impl Sessions {
     }
 
     pub fn bind(&self, token: &str, tool: &UnixStream) -> io::Result<Binding> {
+        self.bind_for(token, tool, Dialect::GpgAgent)
+    }
+
+    pub(super) fn bind_for(
+        &self,
+        token: &str,
+        tool: &UnixStream,
+        dialect: Dialect,
+    ) -> io::Result<Binding> {
         let session = self
             .active
             .lock()
@@ -236,7 +388,13 @@ impl Sessions {
         let socket = Arc::new(tool.try_clone()?);
         {
             let mut tools = session.tools.lock().expect("tool lock");
-            if !session.live() {
+            let permitted = match &session.source {
+                Source::Front { streaming, .. } => !*streaming,
+                Source::Nested {
+                    dialect: allowed, ..
+                } => *allowed == dialect,
+            };
+            if !permitted || !session.live() {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             tools.retain(|stream| stream.strong_count() > 0);
@@ -265,6 +423,25 @@ fn disconnect(stream: &UnixStream) {
 }
 
 impl Session {
+    fn serve_stream(
+        self: &Arc<Self>,
+        mut channel: UnixStream,
+        versions: Vec<Value>,
+        invocation: Invocation,
+        owner: Weak<Runtime>,
+    ) -> io::Result<()> {
+        let node = owner.upgrade().ok_or(io::ErrorKind::NotConnected)?;
+        let front = Binding {
+            session: self.clone(),
+            _tool: Arc::new(channel.try_clone()?),
+        };
+        self.active.store(true, Ordering::Release);
+        send(
+            &mut channel,
+            &serde_json::json!({"type":"asker","versions":versions}),
+        )?;
+        stream::relay(&node, &channel, &front, invocation)
+    }
     fn serve(
         &self,
         stream: &mut UnixStream,
@@ -293,7 +470,10 @@ impl Session {
 
     fn open_ssh(&self, owner: Weak<Runtime>, token: &str) -> io::Result<Value> {
         let mut ssh = self.ssh.lock().expect("session socket");
-        if !super::live_channel(&self.channel, self.asker.is_some()) {
+        if !self.connected()
+            || (matches!(self.source, Source::Nested { .. })
+                && !self.active.load(Ordering::Acquire))
+        {
             return Err(io::ErrorKind::NotConnected.into());
         }
         self.active.store(true, Ordering::Release);
@@ -306,7 +486,7 @@ impl Session {
         let token = token.to_owned();
         let (socket, path) = BoundSocket::session(&node.context, move |stream| {
             let node = owner.upgrade().ok_or(io::ErrorKind::NotConnected)?;
-            let binding = node.sessions.bind(&token, &stream)?;
+            let binding = node.sessions.bind_for(&token, &stream, Dialect::SshAgent)?;
             node.serve_ssh(stream, Some(binding))
         })?;
         *ssh = Some(socket);
@@ -326,26 +506,39 @@ impl Session {
                 Answer::Signed { n, signatures } => (n, Ok(signatures)),
                 Answer::Unsigned { n, .. } => (n, Err(Reason::AskerSigningFailed)),
             };
-            let waiter = self
-                .pending
-                .lock()
-                .expect("signature requests")
-                .remove(&n)
-                .ok_or_else(invalid)?;
-            waiter.send(result).map_err(|_| invalid())?;
+            self.answer(&n, result)?;
         }
     }
 
+    fn answer(&self, n: &str, result: SignResult) -> io::Result<()> {
+        let waiter = self
+            .pending
+            .lock()
+            .expect("signature requests")
+            .remove(n)
+            .ok_or_else(invalid)?;
+        waiter.send(result).map_err(|_| invalid())
+    }
+
+    fn connected(&self) -> bool {
+        match &self.source {
+            Source::Front { channel, streaming } => {
+                super::live_channel(channel, *streaming || self.asker.is_some())
+            }
+            Source::Nested { sender, .. } => sender.live(),
+        }
+    }
     fn live(&self) -> bool {
-        self.active.load(Ordering::Acquire)
-            && super::live_channel(&self.channel, self.asker.is_some())
+        self.active.load(Ordering::Acquire) && self.connected()
     }
 
     fn close(&self) {
         let mut ssh = self.ssh.lock().expect("session socket");
         self.active.store(false, Ordering::Release);
         drop(ssh.take());
-        disconnect(&self.channel);
+        if let Source::Front { channel, .. } = &self.source {
+            disconnect(channel);
+        }
         drop(ssh);
         self.pending.lock().expect("signature requests").clear();
         let tools = std::mem::take(&mut *self.tools.lock().expect("tool lock"));
@@ -358,11 +551,42 @@ impl Session {
         if !self.live() {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        self.writes.send(&self.channel, &event, Some(until))
+        match &self.source {
+            Source::Front { channel, .. } => self.writes.send(channel, &event, Some(until)),
+            Source::Nested { .. } => Ok(()),
+        }
     }
 }
 
 impl Binding {
+    pub(super) fn forward(&self, body: &[u8]) -> io::Result<()> {
+        let Source::Front {
+            channel,
+            streaming: true,
+        } = &self.session.source
+        else {
+            return Err(invalid());
+        };
+        self.session.writes.frame(channel, body, None)
+    }
+
+    pub fn parent(&self) -> Option<&str> {
+        match &self.session.source {
+            Source::Nested { parent, .. } => Some(parent),
+            Source::Front { .. } => None,
+        }
+    }
+    pub(super) fn answer(&self, n: &str, result: SignResult) -> io::Result<()> {
+        self.session.answer(n, result)
+    }
+    pub(super) fn interrupt(&self) {
+        self.session.active.store(false, Ordering::Release);
+        self.session
+            .pending
+            .lock()
+            .expect("signature requests")
+            .clear();
+    }
     pub fn asker(&self) -> Option<&KeyName> {
         self.session.asker.as_ref()
     }
@@ -370,31 +594,55 @@ impl Binding {
     pub fn sign(&self, message: &[u8]) -> SignResult {
         let failure = Reason::AskerSigningFailed;
         self.asker().ok_or(failure)?;
-        let until = Instant::now() + SIGN_LIMIT;
+        let nested = self.parent().is_some();
+        let until = Instant::now()
+            + if nested {
+                NESTED_SIGN_LIMIT
+            } else {
+                SIGN_LIMIT
+            };
         let n = request::new_id()?;
         let (send_reply, reply) = mpsc::channel();
         {
             let mut pending = self.session.pending.lock().expect("signature requests");
-            if pending.contains_key(&n) || !self.live() {
+            if pending.contains_key(&n) || (nested && !pending.is_empty()) || !self.live() {
                 return Err(failure);
             }
             pending.insert(n.clone(), send_reply);
         }
-        let result = self
-            .session
-            .event(
+        let sent = match &self.session.source {
+            Source::Nested { sender, .. } => std::thread::scope(|scope| {
+                // A full queue or blocked TCP writer must not outlive this
+                // signing round trip. A partial frame cannot be resumed.
+                let (finished, wait) = mpsc::channel::<()>();
+                let guard = std::thread::Builder::new().spawn_scoped(scope, move || {
+                    if wait.recv_timeout(until.saturating_duration_since(Instant::now()))
+                        == Err(mpsc::RecvTimeoutError::Timeout)
+                    {
+                        sender.shutdown();
+                    }
+                })?;
+                let sent = sender.send(&Frame::Sign {
+                    n: n.clone(),
+                    bytes: message.into(),
+                });
+                drop(finished);
+                guard.join().expect("nested signing deadline");
+                sent
+            }),
+            Source::Front { .. } => self.session.event(
                 Event::Sign {
                     n: n.clone(),
                     bytes: Base64::encode_string(message),
                 },
                 until,
-            )
-            .map_err(|_| failure)
-            .and_then(|()| {
-                reply
-                    .recv_timeout(until.saturating_duration_since(Instant::now()))
-                    .map_err(|_| failure)?
-            });
+            ),
+        };
+        let result = sent.map_err(|_| failure).and_then(|()| {
+            reply
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .map_err(|_| failure)?
+        });
         self.session
             .pending
             .lock()
@@ -434,7 +682,7 @@ impl Binding {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Version {
+pub(crate) struct Version {
     version: String,
     algorithm: String,
     form: String,
@@ -531,8 +779,14 @@ impl FrontSession {
         Endpoint::session(self.asker.as_ref())
     }
 
-    fn signatures(&self, message: &[u8], until: Instant) -> io::Result<Vec<MeshSignature>> {
-        let name = self.asker.as_ref().ok_or_else(invalid)?;
+    pub(crate) fn signatures(
+        asker: Option<&KeyName>,
+        versions: &[Version],
+        references: &[PathBuf],
+        message: &[u8],
+        until: Instant,
+    ) -> io::Result<Vec<MeshSignature>> {
+        let name = asker.ok_or_else(invalid)?;
         let payload = message
             .strip_prefix(b"pqp-v1 request\n")
             .ok_or_else(invalid)?;
@@ -541,11 +795,10 @@ impl FrontSession {
             return Err(invalid());
         }
         let mut signatures = Vec::new();
-        for version in &self.versions {
+        for version in versions {
             let form = SignatureForm::parse(&version.form).map_err(|_| invalid())?;
             let public = Base64::decode_vec(&version.public).map_err(|_| invalid())?;
-            let (path, handle) = self
-                .references
+            let (path, handle) = references
                 .iter()
                 .find_map(|path| {
                     let handle = signed::reference_handle_until(form, path, until).ok()?;
@@ -577,7 +830,13 @@ impl FrontSession {
                         return Err(invalid());
                     }
                     let message = Base64::decode_vec(&bytes).map_err(|_| invalid())?;
-                    let reply = match self.signatures(&message, until) {
+                    let reply = match Self::signatures(
+                        self.asker.as_ref(),
+                        &self.versions,
+                        &self.references,
+                        &message,
+                        until,
+                    ) {
                         Ok(signatures) => Answer::Signed { n, signatures },
                         Err(_) => Answer::Unsigned {
                             n,

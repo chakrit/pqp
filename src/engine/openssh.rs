@@ -1,5 +1,6 @@
 //! OpenSSH agent protocol and mesh signatures (openssh.md).
 pub(crate) mod agent;
+pub mod stream;
 use crate::{
     actions::{Scratch, start_tool},
     config::OpenSsh,

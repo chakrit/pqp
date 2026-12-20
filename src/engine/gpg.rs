@@ -1,4 +1,5 @@
 //! Assuan steps and detached OpenPGP mesh signatures (gpg.md, duties 1, 2, 4, 9).
+pub mod stream;
 use super::gpg_handle;
 use crate::{
     actions::{
@@ -461,7 +462,7 @@ fn invalid_signature() -> io::Error {
     )
 }
 
-fn fingerprint(text: &str) -> bool {
+pub(crate) fn fingerprint(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 

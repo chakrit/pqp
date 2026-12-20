@@ -4,7 +4,7 @@ use crate::actions::Error;
 use crate::name::KeyName;
 use rustix::fs::{Access, access};
 use rustix::process::geteuid;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
 use std::collections::BTreeSet;
 use std::io;
 use std::net::SocketAddr;
@@ -46,6 +46,54 @@ pub struct Gpg {
     pub program: PathBuf,
     pub home: PathBuf,
     pub keys_home: Option<PathBuf>,
+    #[serde(deserialize_with = "recipients")]
+    pub stream_recipients: Option<Vec<String>>,
+}
+
+fn recipients<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Vec<String>>, D::Error> {
+    let list = Vec::<String>::deserialize(input)?;
+    if list.iter().any(|value| {
+        !crate::engine::gpg::fingerprint(value) || value.bytes().any(|b| b.is_ascii_lowercase())
+    }) {
+        return Err(D::Error::custom(
+            "stream-recipients requires full uppercase hexadecimal fingerprints",
+        ));
+    }
+    Ok(Some(list))
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Destination {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+}
+
+impl Destination {
+    pub(crate) fn valid(&self) -> bool {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
+        self.port != 0
+            && (1..=64).contains(&self.user.len())
+            && self.user.bytes().all(plain)
+            && (1..=253).contains(&self.host.len())
+            && self
+                .host
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b':')
+            && self.host.bytes().all(|b| plain(b) || b == b':')
+    }
+}
+
+fn destinations<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<Destination>, D::Error> {
+    let list = Vec::<Destination>::deserialize(input)?;
+    if !list.iter().all(Destination::valid) {
+        return Err(D::Error::custom(
+            "destinations requires an exact host, port and user",
+        ));
+    }
+    Ok(list)
 }
 
 #[derive(Default, Deserialize)]
@@ -54,6 +102,8 @@ pub struct OpenSsh {
     pub program_dir: PathBuf,
     pub agent_socket: Option<PathBuf>,
     pub key_dir: Option<PathBuf>,
+    #[serde(deserialize_with = "destinations")]
+    pub destinations: Vec<Destination>,
 }
 
 pub struct Local {
@@ -210,6 +260,7 @@ impl Gpg {
             program,
             home,
             keys_home,
+            stream_recipients: self.stream_recipients,
         })
     }
 }
@@ -244,6 +295,7 @@ impl OpenSsh {
             program_dir,
             agent_socket,
             key_dir,
+            destinations: self.destinations,
         })
     }
 }
@@ -291,6 +343,46 @@ mod tests {
     use super::*;
 
     const CONFIG: &str = "listen='0.0.0.0:8443'\naddresses=['node.example:8443']\npeers=[]\n";
+
+    #[test]
+    fn stream_profiles_allow_only_full_fingerprints_and_exact_endpoints() {
+        let omitted: Gpg = toml::from_str("").expect("no profile");
+        assert!(omitted.stream_recipients.is_none());
+        let empty: Gpg = toml::from_str("stream-recipients=[]").expect("non-encrypting");
+        assert_eq!(empty.stream_recipients, Some(vec![]));
+        for size in [40, 64] {
+            let value = format!("stream-recipients=['{}']", "A".repeat(size));
+            assert!(toml::from_str::<Gpg>(&value).is_ok());
+        }
+        for bad in [
+            "A".repeat(39),
+            "f".repeat(40),
+            "Z".repeat(64),
+            format!("0x{}", "A".repeat(40)),
+        ] {
+            let value = format!("stream-recipients=['{bad}']");
+            assert!(toml::from_str::<Gpg>(&value).is_err());
+        }
+    }
+
+    #[test]
+    fn stream_destinations_require_an_exact_user_host_and_integer_port() {
+        let valid = "destinations=[{host='::1',user='git',port=22}]";
+        assert!(toml::from_str::<OpenSsh>(valid).is_ok());
+        for invalid in [
+            valid.replace("::1", "*.example"),
+            valid.replace("::1", "-option"),
+            valid.replace("git", "root@host"),
+            valid.replace("git", ""),
+            valid.replace("22", "0"),
+            valid.replace("22", "65536"),
+            valid.replace("22", "'22'"),
+            valid.replace(",port=22", ""),
+            valid.replace("port=22", "port=22,proxy='other'"),
+        ] {
+            assert!(toml::from_str::<OpenSsh>(&invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn local_permissions_require_explicit_grants() {

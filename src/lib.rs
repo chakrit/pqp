@@ -1,5 +1,11 @@
 #![deny(warnings)]
 
+#[cfg(test)]
+extern crate self as pqp;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+pub mod common;
+
 pub mod actions;
 pub mod approval;
 pub mod command;

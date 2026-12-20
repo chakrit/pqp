@@ -306,6 +306,7 @@ mod tests {
             program_dir: "/usr/bin".into(),
             agent_socket: Some(socket.clone()),
             key_dir: Some(home.clone()),
+            ..OpenSsh::default()
         };
         let offline = inventory(&config).expect("unavailable key side");
         assert_eq!(offline.engines.len(), 1);

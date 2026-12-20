@@ -92,6 +92,18 @@ fn login_host_key_and_git_signing_use_remote_ssh_keys() {
     }
     let mut user = Running::start(client);
     user.wait(&["keys"], "login");
+    // Neither enrolled node offers isolation. A configured local SSH client
+    // must not be used when the caller explicitly chose the stream shape.
+    for (front, argument, exit) in [(FRONT_SSH, "root@local", 255), (FRONT, "--list-keys", 75)] {
+        let result = command(&desk, front)
+            .env("PQP_SHAPE", "stream")
+            .arg(argument)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(exit));
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("no-performer"));
+    }
     let through = |program| {
         let mut cmd = command(&desk, program);
         cmd.env("SSH_AUTH_SOCK", &standing);

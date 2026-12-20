@@ -13,6 +13,7 @@ use std::{net::TcpStream, time::Instant};
 pub(crate) enum Progress<'a> {
     Local(Option<&'a Binding>),
     Peer(&'a mut Responder<TcpStream>),
+    Stream(&'a crate::link::stream::Sender),
 }
 
 impl Progress<'_> {
@@ -24,6 +25,15 @@ impl Progress<'_> {
         action: impl FnOnce() -> Result<T, Reason>,
     ) -> Result<T, Reason> {
         match self {
+            Self::Stream(sender) => {
+                sender
+                    .send(&crate::link::stream::Frame::Waiting {
+                        wait: kind,
+                        at: at.as_str().into(),
+                    })
+                    .map_err(|_| Reason::CutOff)?;
+                action()
+            }
             Self::Local(binding) => {
                 if let Some(front) = binding {
                     front.waiting(kind, at).map_err(|_| Reason::CutOff)?;
@@ -104,19 +114,18 @@ impl Runtime {
     ) -> Result<Vec<String>, Reason> {
         let log = self.state().log.clone();
         check_position(&log, &r.fleet)?;
-        check_step(&self.state(), &[], r)?;
+        if r.operation != Operation::Stream {
+            check_step(&self.state(), &[], r)?;
+        }
         if r.operation == Operation::Approve {
             inner(&log, r, now)?;
         }
         let names = env.approvers(&log)?;
-        let key = r.key.as_ref().ok_or(Reason::StepInvalid)?;
-        match judge(&self.state(), &names, r) {
-            Ok(_) => return Ok(names),
-            Err(Reason::NoApprover) => (),
-            Err(other) => return Err(other),
-        }
-        let Verdict::Needed(choices) = log.policy().judge(r, log.pinned(&key.name), &names) else {
-            return Err(Reason::NoApprover);
+        let pinned = r.key.as_ref().is_some_and(|key| log.pinned(&key.name));
+        let choices = match log.policy().judge(r, pinned, &names) {
+            Verdict::Allowed => return Ok(names),
+            Verdict::Refused(reason) => return Err(reason),
+            Verdict::Needed(choices) => choices,
         };
         let local = NodeName::parse(&r.performer).map_err(|_| Reason::WrongPerformer)?;
         let asker =
@@ -236,12 +245,7 @@ impl Runtime {
             let mut candidate = env.clone();
             candidate.approvals.extend(collected);
             let approved = candidate.approvers(&log)?;
-            if log.policy().judge(
-                r,
-                log.pinned(&r.key.as_ref().ok_or(Reason::Malformed)?.name),
-                &approved,
-            ) != Verdict::Allowed
-            {
+            if log.policy().judge(r, pinned, &approved) != Verdict::Allowed {
                 return Err(Reason::ApprovalInvalid);
             }
             env.approvals = candidate.approvals;

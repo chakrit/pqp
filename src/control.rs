@@ -13,8 +13,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+mod writes;
+use writes::Timed;
+pub(crate) use writes::Writes;
 
 #[derive(Clone, Copy)]
 pub enum Endpoint {
@@ -62,8 +64,27 @@ pub(crate) fn verify_peer(stream: &UnixStream) -> io::Result<()> {
 
 // Detect EOF before the reader has necessarily observed it. A node session
 // never accepts client messages once open, while pinned sessions do.
-pub(crate) fn live_channel(stream: &UnixStream, accepts_replies: bool) -> bool {
+pub(crate) fn live_channel(stream: &impl std::os::fd::AsFd, accepts_replies: bool) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use rustix::net::{RecvFlags, recv};
+    // MSG_PEEK alone reports queued bytes even after the peer has hung up.
+    #[cfg(target_os = "linux")]
+    let hangup = PollFlags::HUP | PollFlags::ERR | PollFlags::RDHUP;
+    #[cfg(not(target_os = "linux"))]
+    let hangup = PollFlags::HUP | PollFlags::ERR;
+    let mut fds = [PollFd::new(stream, hangup | PollFlags::IN)];
+    match poll(
+        &mut fds,
+        Some(&Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        }),
+    ) {
+        Ok(0) => return true,
+        Ok(_) if fds[0].revents().intersects(hangup) => return false,
+        Err(_) => return false,
+        _ => (),
+    }
     match recv(
         stream,
         &mut [0u8][..],
@@ -182,15 +203,28 @@ impl Request {
     }
 }
 
-pub(crate) fn receive<T: DeserializeOwned>(stream: &mut impl Read) -> io::Result<T> {
+pub(crate) fn read_frame(stream: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut length = [0; 4];
     stream.read_exact(&mut length)?;
     let size = u32::from_be_bytes(length) as usize;
     if !(2..=JSON_FRAME_MAX).contains(&size) {
         return Err(invalid());
     }
+    let mut tag = [0];
+    stream.read_exact(&mut tag)?;
+    if tag[0] != b'J'
+        && (tag[0] != b'D' || !(3..=crate::link::stream::DATA_FRAME_MAX).contains(&size))
+    {
+        return Err(invalid());
+    }
     let mut body = vec![0; size];
-    stream.read_exact(&mut body)?;
+    body[0] = tag[0];
+    stream.read_exact(&mut body[1..])?;
+    Ok(body)
+}
+
+pub(crate) fn receive<T: DeserializeOwned>(stream: &mut impl Read) -> io::Result<T> {
+    let body = read_frame(stream)?;
     let bytes = body.strip_prefix(b"J").ok_or_else(invalid)?;
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(invalid());
@@ -204,72 +238,7 @@ pub(crate) fn send(stream: &mut impl Write, message: &impl Serialize) -> io::Res
     write_frame(stream, &body)
 }
 
-#[derive(Default)]
-pub(crate) struct Writes {
-    busy: Mutex<bool>,
-    available: Condvar,
-}
-
-fn remaining(until: Instant) -> io::Result<Duration> {
-    until
-        .checked_duration_since(Instant::now())
-        .filter(|time| !time.is_zero())
-        .ok_or_else(|| io::ErrorKind::TimedOut.into())
-}
-
-struct Timed<'a> {
-    stream: &'a UnixStream,
-    until: Option<Instant>,
-}
-
-impl Write for Timed<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if let Some(until) = self.until {
-            self.stream.set_write_timeout(Some(remaining(until)?))?;
-            self.stream.write(bytes)
-        } else {
-            use rustix::net::{SendFlags, send};
-            Ok(send(self.stream, bytes, SendFlags::DONTWAIT)?)
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.stream.flush()
-    }
-}
-
-impl Writes {
-    // Queue time counts toward the same deadline. Final notifications must
-    // not extend an expired deadline, so try an immediate send for those.
-    pub(crate) fn send(
-        &self,
-        stream: &UnixStream,
-        message: &impl Serialize,
-        until: Option<Instant>,
-    ) -> io::Result<()> {
-        let mut busy = self.busy.lock().expect("writer");
-        while *busy {
-            let deadline = until.ok_or(io::ErrorKind::WouldBlock)?;
-            busy = self
-                .available
-                .wait_timeout(busy, remaining(deadline)?)
-                .expect("writer")
-                .0;
-        }
-        *busy = true;
-        drop(busy);
-        let result = send(&mut Timed { stream, until }, message);
-        if result.is_err() {
-            // No subsequent frame can safely follow a partial write.
-            let _ = stream.shutdown(std::net::Shutdown::Both);
-        }
-        *self.busy.lock().expect("writer") = false;
-        self.available.notify_one();
-        result
-    }
-}
-
-fn write_frame(stream: &mut impl Write, body: &[u8]) -> io::Result<()> {
+pub(crate) fn write_frame(stream: &mut impl Write, body: &[u8]) -> io::Result<()> {
     if body.len() > JSON_FRAME_MAX {
         return Err(invalid());
     }
@@ -531,8 +500,10 @@ impl Runtime {
 }
 
 mod session;
-pub(crate) use session::FrontSession;
-pub use session::{Binding, Sessions};
+mod stream;
+pub use session::{Binding, Nested, Sessions};
+pub(crate) use session::{FrontSession, Version};
+pub use stream::{StreamInput, Terminal};
 
 #[cfg(test)]
 mod tests {
@@ -690,18 +661,13 @@ mod tests {
     }
 
     #[test]
-    fn expired_signing_deadline_never_renews_the_write_budget() {
-        assert_eq!(
-            remaining(Instant::now()).expect_err("expired").kind(),
-            io::ErrorKind::TimedOut
-        );
-    }
-
-    #[test]
     fn node_sessions_require_explicit_null_asker_and_a_bounded_description() {
         let mut input = frame(r#"{"type":"session","asker":null,"description":"sign release"}"#);
         assert_eq!(
-            node_description(&mut input).ok().as_deref(),
+            node_description(&mut input)
+                .ok()
+                .map(|(description, _)| description)
+                .as_deref(),
             Some("sign release")
         );
         for invalid in [
@@ -724,7 +690,7 @@ mod tests {
             let message = json!({"type":"session","asker":asker,"description":"build"});
             pinned_description(&mut frame(&message.to_string()), &allowed)
         };
-        let (asker, description) = open(json!("jobs/build")).expect("allowed");
+        let (asker, description, _) = open(json!("jobs/build")).expect("allowed");
         assert_eq!(asker.as_str(), "jobs/build");
         assert_eq!(description, "build");
         for other in [
@@ -735,6 +701,78 @@ mod tests {
         ] {
             assert!(open(other).is_err());
         }
+    }
+
+    #[test]
+    fn stream_opening_preserves_session_role_and_demands_explicit_terminal() {
+        let allowed = [KeyName::parse("jobs/build").expect("asker")];
+        let mut request = json!({"type":"stream","asker":"jobs/build","description":"build","dialect":"ssh","argv":["user@host"],"terminal":null});
+        let parse = |r: &Value| pinned_description(&mut frame(&r.to_string()), &allowed);
+        let (name, _, stream) = parse(&request).expect("pinned stream");
+        assert_eq!(name.as_str(), "jobs/build");
+        assert!(stream.is_some());
+        assert!(node_description(&mut frame(&request.to_string())).is_err());
+        request["asker"] = Value::Null;
+        assert!(parse(&request).is_err());
+        assert!(node_description(&mut frame(&request.to_string())).is_ok());
+        request.as_object_mut().expect("object").remove("terminal");
+        assert!(node_description(&mut frame(&request.to_string())).is_err());
+    }
+
+    #[test]
+    #[ignore = "uses Unix socket pairs in the contract job"]
+    fn serving_a_stream_binds_its_asker_and_cancels_nested_signing_on_drop() {
+        use crate::{
+            link::stream::{Frame, Layout, local},
+            name::Dialect,
+        };
+        let sessions = Sessions::default();
+        let ((mut client, ask), (mut read, serve)) = local(Layout::default());
+        serve.send(&Frame::Accepted).expect("accepted");
+        assert!(matches!(client.read(), Ok(Frame::Accepted)));
+        let request: crate::request::Request = serde_json::from_value(json!({
+            "id":"11111111111111111111111111111111","asker":"node/desk","operation":"stream",
+            "dialect":"gpg","input":"e30=","performer":"host","receiver":"desk",
+            "expires":"2099-01-01T00:00:00Z","description":"release",
+            "fleet":{"serial":1,"digest":crate::fleet::digest(b"log")}
+        }))
+        .expect("stream");
+        let parent = crate::fleet::digest(b"stream");
+        let nested = sessions
+            .nested(&request, parent.clone(), Arc::new(serve))
+            .expect("nested");
+        assert!(nested.ssh_socket().is_none());
+        let (tool, mut peer) = UnixStream::pair().expect("tool");
+        let binding = sessions.bind(nested.token(), &tool).expect("gpg");
+        assert!(
+            sessions
+                .bind_for(nested.token(), &tool, Dialect::SshAgent)
+                .is_err()
+        );
+        assert_eq!(binding.asker().map(KeyName::as_str), Some("node/desk"));
+        assert_eq!(binding.parent(), Some(parent.as_str()));
+        let answer = nested.answer();
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| binding.sign(b"first"));
+            let Frame::Sign { n, bytes } = client.read().expect("challenge") else {
+                panic!("expected sign")
+            };
+            assert_eq!(bytes, b"first");
+            assert!(binding.sign(b"concurrent").is_err());
+            let denial = Frame::Unsigned {
+                n,
+                text: "no".into(),
+            };
+            ask.send(&denial).expect("answer");
+            answer(read.read().expect("response")).expect("dispatch");
+            assert!(first.join().expect("first").is_err());
+            let pending = scope.spawn(|| binding.sign(b"second"));
+            assert!(matches!(client.read(), Ok(Frame::Sign { .. })));
+            drop(nested);
+            assert!(pending.join().expect("cancel").is_err());
+        });
+        assert!(!binding.live());
+        assert_eq!(peer.read(&mut [0]).expect("disconnected"), 0);
     }
 
     #[test]

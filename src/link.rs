@@ -1,6 +1,7 @@
 //! Authenticated byte streams between fleet members (link.md).
 mod exchange;
 mod protected;
+pub mod stream;
 use crate::{
     actions::{Writer, read_node_key},
     config::Context,
@@ -273,6 +274,7 @@ pub enum Wait {
 pub enum Incoming<W> {
     Gossip(Session<W>),
     Request(Responder<W>, Vec<u8>),
+    Stream(Responder<W>, Vec<u8>),
     Deliver(Responder<W>, Envelope, Reply),
 }
 
@@ -282,6 +284,7 @@ enum Start {
     Alive,
     Gossip,
     Request,
+    Stream,
     Deliver,
 }
 
@@ -302,6 +305,9 @@ struct RawRequest {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Send<'a> {
+    Stream {
+        envelope: &'a Envelope,
+    },
     Request {
         envelope: &'a Envelope,
     },
@@ -360,10 +366,10 @@ pub struct Caller<W> {
     open_until: Instant,
 }
 
-fn request_bytes(frame: &[u8]) -> io::Result<Vec<u8>> {
+fn request_bytes(frame: &[u8], expected: Start) -> io::Result<Vec<u8>> {
     // Preserve malformed envelopes for the rejection record, including duplicate fields.
     let request: RawRequest = decode(frame)?;
-    if request.start != Start::Request {
+    if request.start != expected {
         return Err(invalid());
     }
     Ok(request.envelope.get().as_bytes().to_vec())
@@ -393,7 +399,7 @@ impl<W: Wire> Responder<W> {
     }
 
     pub fn reply(mut self, log: &Log, reply: &Reply) -> io::Result<()> {
-        if self.start != Start::Request {
+        if !matches!(self.start, Start::Request | Start::Stream) {
             return Err(invalid());
         }
         self.send(log, Send::Reply(reply))
@@ -407,7 +413,7 @@ impl<W: Wire> Responder<W> {
     }
 
     pub fn waiting(&mut self, log: &Log, wait: Wait, at: &NodeName) -> io::Result<()> {
-        if self.start != Start::Request {
+        if !matches!(self.start, Start::Request | Start::Stream) {
             return Err(invalid());
         }
         self.send(
@@ -547,7 +553,13 @@ impl Endpoint<'_> {
                 Start::Request => {
                     return Ok(Incoming::Request(
                         session.responder(start),
-                        request_bytes(&frame)?,
+                        request_bytes(&frame, start)?,
+                    ));
+                }
+                Start::Stream => {
+                    return Ok(Incoming::Stream(
+                        session.responder(start),
+                        request_bytes(&frame, start)?,
                     ));
                 }
                 Start::Deliver => {
@@ -697,14 +709,26 @@ mod tests {
     fn malformed_envelopes_reach_the_performer_as_received_for_rejection() {
         let bytes = br#"J{"type":"request","envelope":{ "request": "?", "request" : "!" }}"#;
         let original = br#"{ "request": "?", "request" : "!" }"#;
-        assert!(request_bytes(bytes).expect("pass envelope to performer") == original);
+        assert!(
+            request_bytes(bytes, Start::Request).expect("pass envelope to performer") == original
+        );
         for invalid in [
             br#"J{"type":"reply","envelope":{}}"#.as_slice(),
             br#"J{"type":"request","extra":1,"envelope":{}}"#,
             br#"J{"type":"request","envelope":{},"envelope":{}}"#,
             br#"D{"type":"request","envelope":{}}"#,
         ] {
-            assert!(request_bytes(invalid).is_err());
+            assert!(request_bytes(invalid, Start::Request).is_err());
         }
+    }
+
+    #[test]
+    fn stream_opening_preserves_raw_envelope_for_performer_checks() {
+        let frame = br#"J{"type":"stream","envelope":{ "request":"?", "request":"!" }}"#;
+        assert_eq!(
+            request_bytes(frame, Start::Stream).expect("stream envelope"),
+            br#"{ "request":"?", "request":"!" }"#
+        );
+        assert!(request_bytes(frame, Start::Request).is_err());
     }
 }

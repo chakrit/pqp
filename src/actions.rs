@@ -13,14 +13,20 @@ mod directory;
 mod hold_fleet_statement;
 mod listen_for_nodes;
 mod make_state_directories;
+mod make_stream_directory;
+mod make_terminal_raw;
 mod read_fleet;
 mod remove_local_socket;
+mod remove_stream_directory;
+mod resize_tool_terminal;
 pub mod start_tool;
 pub mod stop_tool;
 mod write_anchor;
 pub mod write_node_key;
+mod write_output_file;
 mod write_scratch_file;
 mod write_statement_draft;
+mod write_stream_file;
 
 pub use append_custody_event::{AppendCustodyEvent, read_custody};
 pub use append_fleet_statement::AppendFleetStatement;
@@ -30,12 +36,18 @@ pub use dial_node::{DialNode, Purpose};
 pub use hold_fleet_statement::{Destination, HoldFleetStatement};
 pub use listen_for_nodes::{ListenForNodes, Listener, Slot, Slots};
 pub use make_state_directories::{MakeStateDirectories, Writer};
+pub use make_stream_directory::MakeStreamDirectory;
+pub use make_terminal_raw::MakeTerminalRaw;
 pub use read_fleet::{Pair, StoredFleet, read_fleet, read_node_key};
 pub use remove_local_socket::RemoveLocalSocket;
+pub use remove_stream_directory::RemoveStreamDirectory;
+pub use resize_tool_terminal::ResizeToolTerminal;
 pub use write_anchor::WriteAnchor;
 pub use write_node_key::WriteNodeKey;
+pub use write_output_file::WriteOutputFile;
 pub use write_scratch_file::{Scratch, WriteScratchFile};
 pub use write_statement_draft::{Output, WriteStatementDraft};
+pub use write_stream_file::WriteStreamFile;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -73,6 +85,89 @@ mod tests {
         fs::set_permissions(&root, Permissions::from_mode(0o700)).expect("private root");
         let context = Context::new(root.join("state/pqp"), root.join("runtime/pqp"));
         (temporary, context)
+    }
+
+    #[test]
+    fn staged_inputs_have_private_names_and_cleanup_is_per_stream() {
+        let (_root, context) = state();
+        let work = MakeStreamDirectory.run(&context).expect("stream");
+        let other = MakeStreamDirectory.run(&context).expect("second stream");
+        let path = work.path().to_path_buf();
+        assert_ne!(path, other.path());
+        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o700);
+        let file = WriteStreamFile {
+            directory: &work,
+            channel: 3,
+        };
+        assert!(file.run(&context).is_ok());
+        assert!(file.run(&context).is_err());
+        assert!(
+            WriteStreamFile {
+                directory: &work,
+                channel: 2
+            }
+            .run(&context)
+            .is_err()
+        );
+        RemoveStreamDirectory {
+            directory: std::cell::RefCell::new(Some(work)),
+        }
+        .run(&context)
+        .unwrap();
+        assert!(!path.exists());
+        assert!(other.path().exists());
+    }
+
+    #[test]
+    fn caller_output_needs_an_explicit_overwrite() {
+        let (root, context) = state();
+        let path = root.path().join("output");
+        let create = WriteOutputFile {
+            path: &path,
+            yes: false,
+        };
+        assert!(create.run(&context).is_ok());
+        fs::write(&path, b"existing").unwrap();
+        assert!(create.run(&context).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"existing");
+        assert!(
+            WriteOutputFile {
+                yes: true,
+                ..create
+            }
+            .run(&context)
+            .is_ok()
+        );
+        assert_eq!(path.metadata().unwrap().len(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a real pseudo-terminal"]
+    fn terminal_restores_after_drop_and_receives_resize() {
+        use rustix::termios::{LocalModes, tcgetattr, tcgetwinsize};
+        let (_root, context) = state();
+        let (master, slave) = start_tool::terminal(24, 80).expect("pty");
+        let before = tcgetattr(&slave).unwrap();
+        {
+            let _guard = MakeTerminalRaw { terminal: &slave }.run(&context).unwrap();
+            assert!(
+                !tcgetattr(&slave)
+                    .unwrap()
+                    .local_modes
+                    .contains(LocalModes::ICANON)
+            );
+            ResizeToolTerminal {
+                terminal: &master,
+                rows: 45,
+                cols: 90,
+                pid: None,
+            }
+            .run(&context)
+            .unwrap();
+            assert_eq!(tcgetwinsize(&slave).unwrap().ws_row, 45);
+        }
+        assert_eq!(tcgetattr(&slave).unwrap().local_modes, before.local_modes);
     }
 
     #[test]

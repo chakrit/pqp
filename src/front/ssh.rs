@@ -19,15 +19,22 @@ pub fn main() -> ExitCode {
 
 fn execute() -> Result<u8, Error> {
     let context = Context::from_env().map_err(|error| Error::Usage(error.to_string()))?;
-    let session = super::session(&context)?;
-    let stream = || Error::Refused("no-engine: streams unavailable".into());
-    let missing = match env::var("PQP_SHAPE").as_deref() {
-        Err(env::VarError::NotPresent) => stream(),
-        Ok("key-step") => Error::Usage("key-step requires [openssh] in agent.toml".into()),
-        Ok("stream") => return Err(stream()),
+    let stream = || super::stream::run(&context, crate::name::Dialect::Ssh);
+    let local = match env::var("PQP_SHAPE").as_deref() {
+        Err(env::VarError::NotPresent) => false,
+        Ok("key-step") => true,
+        Ok("stream") => return stream(),
         _ => return Err(Error::Usage("PQP_SHAPE must be key-step or stream".into())),
     };
-    let config = OpenSsh::load_front()?.ok_or(missing)?;
+    let Some(config) = OpenSsh::load_front()? else {
+        if local {
+            return Err(Error::Usage(
+                "key-step requires [openssh] in agent.toml".into(),
+            ));
+        }
+        return stream();
+    };
+    let session = super::session(&context)?;
     let socket = session
         .ssh_socket()
         .ok_or_else(|| Error::Refused("no-engine: missing session SSH socket".into()))?;

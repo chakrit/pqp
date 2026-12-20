@@ -13,6 +13,18 @@ pub struct StartTool<'a> {
     pub command: RefCell<&'a mut Command>,
 }
 
+#[cfg(target_os = "linux")]
+pub fn terminal(rows: u16, cols: u16) -> io::Result<(std::fs::File, std::fs::File)> {
+    use rustix::pty::{self, OpenptFlags};
+    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+    let master = pty::openpt(flags)?;
+    pty::grantpt(&master)?;
+    pty::unlockpt(&master)?;
+    let slave = pty::ioctl_tiocgptpeer(&master, flags)?;
+    super::resize_tool_terminal::resize(&master, rows, cols)?;
+    Ok((master.into(), slave.into()))
+}
+
 impl StartTool<'_> {
     pub fn run(&self, _: &Context) -> io::Result<Child> {
         self.command.borrow_mut().spawn()

@@ -4,7 +4,7 @@ use crate::{
     fleet::{self, Log},
     gossip::Position,
     key::{self, Standing},
-    name::{Dialect, KeyName, Operation},
+    name::{Dialect, KeyName, NodeName, Operation},
     policy::Verdict,
     record::Decision,
     request::{Envelope, Outcome, Reason, Reply, Request, Status},
@@ -14,6 +14,7 @@ use base64ct::{Base64, Encoding};
 use std::io;
 use time::{Duration, OffsetDateTime};
 mod consent;
+pub mod stream;
 pub(crate) use consent::Progress;
 
 pub enum Execution {
@@ -28,6 +29,13 @@ pub enum Execution {
 pub struct Response {
     pub reply: Reply,
     pub delivery: Option<(String, Envelope, Reply)>,
+}
+
+struct Accepted {
+    envelope: Envelope,
+    request: Request,
+    name: NodeName,
+    log: std::sync::Arc<Log>,
 }
 
 pub struct Checked<'a> {
@@ -113,8 +121,7 @@ fn check_step<'a>(
         }) {
             return Err(Reason::ApproveInvalid);
         }
-    } else if request.parent.is_some()
-        || !matches!(request.operation, Operation::Sign | Operation::Decrypt)
+    } else if !matches!(request.operation, Operation::Sign | Operation::Decrypt)
         || request.dialect.label() != row.claim.dialect.as_ref()
         || !engine.valid_step(request.dialect, request.operation, &handle, &request.input)
     {
@@ -146,6 +153,7 @@ fn judge<'a>(
     }
 }
 struct ResultLine<'a> {
+    exit: Option<crate::request::Exit>,
     cause: Option<&'static str>,
     bytes: &'a [u8],
     id: &'a str,
@@ -180,7 +188,7 @@ impl ResultLine<'_> {
                 format!("{} on {}", self.reason, name.as_str())
             },
             answer: self.sealed.as_deref().map(fleet::digest),
-            exit: None,
+            exit: self.exit,
         }
         .sign(active, self.sealed)
         .map_err(io::Error::other)
@@ -378,7 +386,7 @@ impl Runtime {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(description)
                     .into(),
-                parent: None,
+                parent: binding.and_then(|b| b.parent()).map(str::to_owned),
             };
             let (envelope, wait) = {
                 let state = self.state();
@@ -482,6 +490,7 @@ impl Runtime {
             });
         let state = self.state();
         let reply = ResultLine {
+            exit: None,
             cause: None,
             bytes: request.as_deref().unwrap_or(raw),
             id: id.as_ref().map_or("", |i| i.as_str()),
@@ -519,6 +528,62 @@ impl Runtime {
         self.execute_waiting(from, raw, clock, Progress::Local(None), engine)
     }
 
+    fn accept(
+        &self,
+        from: &str,
+        raw: &[u8],
+        now: OffsetDateTime,
+        stream: bool,
+    ) -> io::Result<Result<Accepted, Response>> {
+        let reject = |reason| self.reject(from, raw, reason, now).map(Err);
+        let (env, request) = match Envelope::parse(raw) {
+            Ok(pair) => pair,
+            Err(reason) => return reject(reason),
+        };
+        if stream != (request.operation == Operation::Stream) {
+            return reject(Reason::Malformed);
+        }
+        let (name, log) = {
+            let state = self.state();
+            (
+                state.name.clone().ok_or(io::ErrorKind::PermissionDenied)?,
+                state.log.clone(),
+            )
+        };
+        if request.performer != name.as_str() {
+            return reject(Reason::WrongPerformer);
+        }
+        if let Err(reason) =
+            check_position(&log, &request.fleet).and_then(|_| check_expiry(request.expires, now))
+        {
+            return reject(reason);
+        }
+        if self.record.seen(&request.id, now)? {
+            return reject(Reason::Replayed);
+        }
+        if let Err(reason) = env.verify(&log, &request) {
+            return reject(reason);
+        }
+        if let Err(error) = self
+            .record
+            .accept(&self.context, &self.writer, from, &env, now)
+        {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                return reject(Reason::Replayed);
+            }
+            return Err(error);
+        }
+
+        self.record
+            .check_pending(&request.id, &fleet::digest(&env.request))?;
+        Ok(Ok(Accepted {
+            envelope: env,
+            request,
+            name,
+            log,
+        }))
+    }
+
     pub(crate) fn execute_waiting(
         &self,
         from: &str,
@@ -528,43 +593,15 @@ impl Runtime {
         engine: impl FnOnce(&Checked<'_>) -> Execution,
     ) -> io::Result<Response> {
         let now = clock();
-        let (mut env, request) = match Envelope::parse(raw) {
-            Ok(pair) => pair,
-            Err(reason) => return self.reject(from, raw, reason, now),
+        let Accepted {
+            envelope: mut env,
+            request,
+            name,
+            log,
+        } = match self.accept(from, raw, now, false)? {
+            Ok(accepted) => accepted,
+            Err(response) => return Ok(response),
         };
-        let (name, log) = {
-            let state = self.state();
-            (
-                state.name.clone().ok_or(io::ErrorKind::PermissionDenied)?,
-                state.log.clone(),
-            )
-        };
-        if request.performer != name.as_str() {
-            return self.reject(from, raw, Reason::WrongPerformer, now);
-        }
-        if let Err(reason) =
-            check_position(&log, &request.fleet).and_then(|_| check_expiry(request.expires, now))
-        {
-            return self.reject(from, raw, reason, now);
-        }
-        if self.record.seen(&request.id, now)? {
-            return self.reject(from, raw, Reason::Replayed, now);
-        }
-        if let Err(reason) = env.verify(&log, &request) {
-            return self.reject(from, raw, reason, now);
-        }
-        if let Err(error) = self
-            .record
-            .accept(&self.context, &self.writer, from, &env, now)
-        {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                return self.reject(from, raw, Reason::Replayed, now);
-            }
-            return Err(error);
-        }
-
-        self.record
-            .check_pending(&request.id, &fleet::digest(&env.request))?;
         let mut approvers = Vec::new();
         let supplied = env.approvals.len();
         let mut cause = None;
@@ -631,6 +668,7 @@ impl Runtime {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut reply = ResultLine {
+            exit: None,
             cause,
             bytes: &env.request,
             id: &request.id,

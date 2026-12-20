@@ -1,5 +1,6 @@
 pub mod gpg;
 pub mod ssh;
+pub mod stream;
 
 use crate::actions::{start_tool::StartTool, stop_tool::StopTool};
 use crate::config::Context;
@@ -19,6 +20,8 @@ enum Error {
     Usage(String),
     #[error("{0}")]
     Refused(String),
+    #[error("{0}")]
+    Mesh(String),
     #[error("pqp-agent does not answer at {}",.0.display())]
     Unavailable(PathBuf),
     #[error("{0}")]
@@ -30,7 +33,7 @@ impl Error {
         match self {
             Self::Usage(_) => 64,
             Self::Refused(_) => 77,
-            Self::Unavailable(_) | Self::Tool(_) => 75,
+            Self::Unavailable(_) | Self::Tool(_) | Self::Mesh(_) => 75,
         }
     }
 }
@@ -41,7 +44,13 @@ fn exit_status(status: ExitStatus) -> u8 {
         .unwrap_or_else(|| 128 + status.signal().expect("terminated child")) as u8
 }
 
-fn session(context: &Context) -> Result<FrontSession, Error> {
+struct Identity {
+    asker: Option<KeyName>,
+    references: Box<[PathBuf]>,
+    description: String,
+}
+
+fn identity() -> Result<Identity, Error> {
     let asker = env::var_os("PQP_ASKER")
         .map(|value| {
             value
@@ -51,7 +60,6 @@ fn session(context: &Context) -> Result<FrontSession, Error> {
                 .ok_or_else(|| Error::Refused("asker-unknown: invalid pinned asker".into()))
         })
         .transpose()?;
-    let endpoint = Endpoint::session(asker.as_ref());
     let references = env::var_os("PQP_ASKER_KEY")
         .map(|paths| {
             env::split_paths(&paths)
@@ -63,6 +71,20 @@ fn session(context: &Context) -> Result<FrontSession, Error> {
         .unwrap_or_default()
         .into_string()
         .map_err(|_| Error::Usage("PQP_DESCRIPTION must be UTF-8".into()))?;
+    Ok(Identity {
+        asker,
+        references,
+        description,
+    })
+}
+
+fn session(context: &Context) -> Result<FrontSession, Error> {
+    let Identity {
+        asker,
+        references,
+        description,
+    } = identity()?;
+    let endpoint = Endpoint::session(asker.as_ref());
     FrontSession::open(context, description, asker, references).map_err(|error| match error {
         control::Error::Unavailable(_) => {
             Error::Unavailable(context.runtime_directory.join(endpoint.filename()))

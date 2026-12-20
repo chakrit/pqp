@@ -75,7 +75,7 @@ impl SignAlgorithm {
     }
 
     /// Bytes ("Sizes and encodings").
-    fn public_key_len(self) -> usize {
+    pub(crate) fn public_key_len(self) -> usize {
         match self {
             Self::Ed25519 => 32,
             Self::MlDsa65 => 1952,

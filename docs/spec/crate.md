@@ -71,6 +71,7 @@ reads. Before adding a mutation, look here for its owner.
 | `write_anchor`             | Writes the trust anchor, once                                 |
 | `append_fleet_statement`   | Adds a verified statement's two files to the fleet log        |
 | `hold_fleet_statement`     | Copies a statement into `fleet/fork/` or `fleet/held/` (`fleet.md`) |
+| `clear_held_statement`     | Clears a resolved pair from `fleet/held/`, body first          |
 | `write_statement_draft`    | Writes a statement skeleton, payload, or attached signature for the operator |
 | `append_custody_event`     | Appends one event to the custody log                          |
 | `append_record_entry`      | Appends one entry to the record                               |
@@ -155,6 +156,7 @@ appear in `Cargo.lock`.
 | The shipped signature algorithms       | `ed25519-dalek`, `ml-dsa`, `slh-dsa`              |
 | Wiping secrets                         | `zeroize`                                         |
 | Scratch files and test sandboxes       | `tempfile`                                        |
+| Directory-relative state access and exclusive locking | `rustix`, features `fs`, `process` |
 | Pseudo-terminals, raw mode, window size, signalling a tool (streams with a terminal) | `rustix`, features `pty`, `termios`, `process` |
 | Learning of window changes in `pqssh`  | `signal-hook`                                     |
 | Tests of the three programs            | `assert_cmd`, `predicates` (development only)     |

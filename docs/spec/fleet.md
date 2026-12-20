@@ -685,12 +685,11 @@ tool names; nodes with no allowed sign version; pinned keys with no allowed vers
 17. A fleet key version leaves only by a ban of its algorithm, as the philosophy states.
     There is no way to remove one version and keep its algorithm.
 
-## Not verified
+## Verification
 
-- That a signature made by the OpenSSL command above verifies in the Rust crates pqp
-  will use has been read from the documentation of both sides
-  (`../vendor/builtin-crypto.md`, section 2.7) and not run; no Rust was built. The first
-  test that settles it belongs to `testing.md`.
+- In Dagu run `pqp-1220-1a-s2contract4`, pqp verified statements signed by OpenSSL
+  from founding through a ban (`tests/fleet.rs`). OpenSSL also verified the signatures
+  pqp made with a node key (`tests/shipped_algorithms.rs`).
 - The public key lengths this file checks (32, 1952, 32, and 1216 bytes) are as measured
   with OpenSSL 3.5.10 in `../vendor/builtin-crypto.md`, section 3, except the X-Wing
   length, which is from its specification as cited there.

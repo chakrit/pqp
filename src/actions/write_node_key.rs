@@ -1,45 +1,26 @@
 //! Creates the node key file (`shipped-algorithms.md`, "`node.key`").
 
-use std::fs::Permissions;
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::io::ErrorKind;
 
-use tempfile::NamedTempFile;
-
-use super::Error;
+use super::{Error, Writer};
 use crate::config::Context;
 use crate::shipped::SerializedNodeKey;
 
-/// `node.key` is readable and writable by its owner only.
-const MODE: u32 = 0o600;
-
-/// Creates `node.key` in the state directory. An existing file is an error: it is never
-/// overwritten.
-pub struct WriteNodeKey {
+pub struct WriteNodeKey<'a> {
+    pub writer: &'a Writer,
     pub node_key: SerializedNodeKey,
 }
 
-impl WriteNodeKey {
+impl WriteNodeKey<'_> {
     pub fn run(&self, context: &Context) -> Result<(), Error> {
-        let path = context.node_key_path();
-        let io_error = |source| Error::Io {
-            path: path.clone(),
-            source,
-        };
-
-        let mut file = NamedTempFile::new_in(&context.state_directory).map_err(io_error)?;
-        file.as_file()
-            .set_permissions(Permissions::from_mode(MODE))
-            .map_err(io_error)?;
-        file.write_all(self.node_key.as_bytes()).map_err(io_error)?;
-        file.as_file().sync_all().map_err(io_error)?;
-
-        file.persist_noclobber(&path)
-            .map(|_| ())
-            .map_err(|error| error.error)
-            .map_err(|source| match source.kind() {
-                ErrorKind::AlreadyExists => Error::NodeKeyExists(path.clone()),
-                _ => io_error(source),
+        let state = self.writer.state(context)?;
+        state
+            .publish("node.key", self.node_key.as_bytes())
+            .map_err(|error| match error {
+                Error::Io { ref source, .. } if source.kind() == ErrorKind::AlreadyExists => {
+                    Error::NodeKeyExists(context.node_key_path())
+                }
+                other => other,
             })
     }
 }
@@ -48,7 +29,8 @@ impl WriteNodeKey {
 mod tests {
     use super::*;
     use crate::shipped::{NodeKey, SignAlgorithm};
-    use std::fs;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt;
     use zeroize::Zeroizing;
 
     fn context_in(temporary: &tempfile::TempDir) -> Context {
@@ -59,9 +41,7 @@ mod tests {
         fs::set_permissions(&directory, Permissions::from_mode(0o700))
             .expect("restrict state directory");
 
-        Context {
-            state_directory: directory.into(),
-        }
+        Context::new(directory.clone(), directory.join("run"))
     }
 
     fn serialized() -> SerializedNodeKey {
@@ -79,7 +59,11 @@ mod tests {
             .mode();
         assert_eq!(directory_mode & 0o7777, 0o700);
 
+        let writer = super::super::MakeStateDirectories
+            .run(&context)
+            .expect("lock");
         let unit = WriteNodeKey {
+            writer: &writer,
             node_key: serialized(),
         };
 
@@ -99,7 +83,11 @@ mod tests {
         let context = context_in(&temporary);
         let path = context.state_directory.join("node.key");
         fs::write(&path, b"existing").expect("write the existing file");
+        let writer = super::super::MakeStateDirectories
+            .run(&context)
+            .expect("lock");
         let unit = WriteNodeKey {
+            writer: &writer,
             node_key: serialized(),
         };
 

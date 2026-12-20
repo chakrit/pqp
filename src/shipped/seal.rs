@@ -29,6 +29,12 @@ pub struct SealKey {
 /// The key a node's answers are sealed to.
 pub struct SealPublicKey(PublicKey);
 
+impl SealPublicKey {
+    pub fn to_bytes(&self) -> Box<[u8]> {
+        self.0.to_bytes().as_slice().into()
+    }
+}
+
 /// Opened bytes. They are secret, so they wipe themselves when dropped and cannot be
 /// printed.
 pub struct Opened(Zeroizing<Box<[u8]>>);
@@ -138,6 +144,7 @@ mod tests {
     #[test]
     fn sealed_bytes_open_with_the_recipients_key() {
         let recipient = SealKey::generate().expect("generate");
+        assert_eq!(recipient.public_key().to_bytes().len(), 1216);
 
         let opened = recipient.open(INFO, ASSOCIATED_DATA, &sealed_to(&recipient));
 

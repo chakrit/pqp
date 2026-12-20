@@ -25,7 +25,7 @@ A slice adds only what it names. Later slices are not prepared for.
 |----|-------------------------------|---------|
 | 0  | Skeleton and jobs             | c9b8eb4 |
 | 1  | Shipped algorithms            | c7969a1 |
-| 1a | Key loading and test hygiene  |         |
+| 1a | Key loading and test hygiene  | 439500b |
 | 2  | Fleet log                     |         |
 | 3  | Connections                   |         |
 | 4  | Gossip and the key table      |         |
@@ -42,12 +42,16 @@ Target work in dependency order. Each entry adds acceptance checks to the matchi
 slice below. Close it only with the implementing commit and test evidence. The
 historical slice 1 result predates these checks.
 
-- [ ] **1a — next.** Split structural key loading from activation. Parsing must
+- [x] **1a — 439500b.** Split structural key loading from activation. Parsing must
   perform no private operation. Use an explicit eligible key set in unit tests.
   Verify no inactive version signs, an inconsistent active key fails, and a valid
   remaining version works. Remove secret-bearing diagnostics and test assertions,
   protect temporary directories and wipe exported test secrets. Keep the existing
   test budget. Report the measured runtime and any remaining overrun.
+  Dagu `pqp-1220-1a-test` passed 63 unit tests, five integration tests and Clippy.
+  Unit tests took 0.69 s, 0.68 s over budget. Integration tests took 0.00 s.
+  `pqp-1220-1a-contract` passed reverse OpenSSL verification for all three algorithms.
+  `pqp-1220-1a-build` built all three Linux binaries.
 - [ ] **2 — authority and recovery.** Connect activation to the verified fleet log.
   Implement writer and receiver validation, inherited grant reporting, exclusive
   state ownership and recovery from held statements and forks. Derive version IDs

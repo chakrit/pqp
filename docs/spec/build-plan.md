@@ -32,7 +32,7 @@ A slice adds only what it names. Later slices are not prepared for.
 | 5  | Requests, policy, the record  | a6eeb71 |
 | 6  | GnuPG key steps               | 4535562 |
 | 7  | Approval and asker keys       | 2ae2ed9 |
-| 8  | OpenSSH key steps             |         |
+| 8  | OpenSSH key steps             | 967996e |
 | 9  | Streams                       |         |
 | 10 | Key management and the switch |         |
 
@@ -122,8 +122,17 @@ historical slice 1 result predates these checks.
   Image sha256:9ea2d1e43e89ba2927781adfc261cd7a97a6ca4361e18bc440b096b30ead434f.
   `pqp-1220-1a-s7build` built Linux binaries in 1m37s with Rust and Cargo
   1.100.0 and cargo-zigbuild 0.22.1. The linker ignored a deprecated setting.
-- [ ] **8 — OpenSSH.** Enforce standing socket grants and per-session separation.
+- [x] **8 — OpenSSH, 967996e.** Enforce standing socket grants and per-session separation.
   Check framed aggregate sizes at the supported boundary.
+  Dagu `pqp-1220-1a-s8test2` compiled in 7m26s with Rust and Cargo 1.100.0.
+  All 187 tests passed in 7.51 s (7.50 s over budget). Clippy 0.1.100 passed.
+  `pqp-1220-1a-s8contract3` compiled in 4m59s with Rust and Cargo 1.100.1.
+  All 21 contracts passed with OpenSSL 3.5.10 and Debian OpenSSH 10.0p1.
+  Coverage includes five software key types, restricted login, host signing,
+  jump hosts, SCP, SFTP, Git transfers and SSH-format signing.
+  Image sha256:f92a0c5d4ccf6808781992b2632345d75a961eb40d01d0341ff2c9362bfa4e3b.
+  `pqp-1220-1a-s8build2` built Linux binaries in 1m37s with Rust and Cargo
+  1.100.0 and cargo-zigbuild 0.22.1. The linker ignored a deprecated setting.
 - [ ] **9 — streams.** Enforce isolated tool profiles, exact destinations and
   recipients, resource bounds and separate consent for each nested operation.
   Verify OS isolation before advertising service. Test refusal, cancellation and

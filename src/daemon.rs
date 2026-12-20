@@ -6,12 +6,12 @@ use crate::{
     },
     config::{Context, Settings},
     control::{self, Request, Table},
-    engine::Fake,
+    engine::Catalog,
     fleet::{self, Log},
     gossip::{self, Message, Position},
     key,
     link::{Caller, Endpoint, Incoming, Role},
-    name::NodeName,
+    name::{Dialect, NodeName},
     shipped::{ActiveNodeKey, NodeKey},
 };
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ use std::{
     io,
     net::{Shutdown, TcpStream},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, Weak,
         mpsc::{self, RecvTimeoutError, SyncSender},
     },
     thread,
@@ -32,12 +32,16 @@ pub struct Runtime {
     pub(crate) context: Context,
     pub(crate) writer: Writer,
     pub(crate) record: crate::record::Record,
-    settings: Settings,
+    pub(crate) settings: Settings,
     slots: Slots,
-    pub(crate) engine: Fake,
+    pub(crate) sessions: control::Sessions,
+    pub(crate) workload_owner: Mutex<Weak<Self>>,
+    cache: Mutex<actions::call_gpg_agent::Cache>,
     state: Mutex<State>,
 }
 pub(crate) struct State {
+    pub(crate) workloads: Vec<actions::BoundSocket>,
+    pub(crate) engine: Catalog,
     pub(crate) log: Arc<Log>,
     pub(crate) active: Option<ActiveNodeKey>,
     pub(crate) name: Option<NodeName>,
@@ -52,7 +56,7 @@ pub(crate) struct State {
     warning: Option<String>,
 }
 
-fn diagnostic(level: &str, error: impl std::fmt::Display) {
+pub(crate) fn diagnostic(level: &str, error: impl std::fmt::Display) {
     let time = OffsetDateTime::now_utc().format(&Rfc3339).expect("UTC");
     eprintln!(
         "{time} {level} {}",
@@ -69,8 +73,10 @@ fn load_key(context: &Context) -> io::Result<NodeKey> {
         .map_err(io::Error::other)
 }
 impl State {
-    fn new(log: Log, settings: &Settings) -> Self {
+    fn new(log: Log, settings: &Settings, engine: Catalog) -> Self {
         Self {
+            workloads: Vec::new(),
+            engine,
             log: Arc::new(log),
             active: None,
             name: None,
@@ -111,7 +117,7 @@ impl State {
         let Some(key) = &self.active else {
             return Ok(());
         };
-        let engines = rt
+        let engines = self
             .engine
             .engines
             .iter()
@@ -130,6 +136,7 @@ impl State {
         Ok(())
     }
     fn activate(&mut self, rt: &Runtime, key: NodeKey) -> io::Result<()> {
+        rt.sessions.clear();
         self.deliveries.clear();
         self.outgoing.clear();
         self.active = None;
@@ -152,7 +159,7 @@ impl State {
             &rt.writer,
             &self.log,
             name.as_str(),
-            &rt.engine,
+            &self.engine,
         )
         .map_err(io::Error::other)?;
         self.name = Some(name);
@@ -170,14 +177,13 @@ impl State {
         let result =
             Arc::make_mut(&mut self.log).append(&rt.context, &rt.writer, n, body, signatures);
         if before != (self.log.serial(), self.log.suspended()) {
-            self.outgoing.clear();
-            self.active = None;
-            self.name = None;
             if let Err(e) = load_key(&rt.context).and_then(|k| self.activate(rt, k)) {
-                self.active = None;
-                self.name = None;
+                self.stop_workloads(rt);
                 self.warning = Some(e.to_string());
                 return Err(fleet::Error::Suspended);
+            }
+            if self.active.is_none() {
+                self.stop_workloads(rt);
             }
         }
         result
@@ -287,7 +293,7 @@ impl State {
             json!({"type":"status","node":self.name.as_ref().map(NodeName::as_str),"anchor":self.log.digest_at(0),
             "fleet":Position::of(&self.log),"fleet-keys":self.log.authorities(),"held":self.log.held(),
             "forks":self.log.forks(),"diverged":diverged,"peers":peers,"surface":false,
-            "engines":rt.engine.engines,"algorithms":self.algorithms(rt)?,"warnings":warnings}),
+            "engines":self.engine.engines,"algorithms":self.algorithms(rt)?,"warnings":warnings}),
         )
     }
     fn table(&self, of: Table) -> io::Result<Vec<Value>> {
@@ -337,7 +343,7 @@ impl State {
                     writer: &rt.writer,
                     log: &self.log,
                     node,
-                    engine: &rt.engine,
+                    engine: &self.engine,
                     table: &table,
                     key: key.as_str(),
                     kind: engine,
@@ -346,7 +352,7 @@ impl State {
                 .run(&rt.context);
                 let version = match adoption {
                     Ok(version) => version,
-                    Err(error @ key::Error::Storage(_)) => return Err(self.suspend(error)),
+                    Err(error @ key::Error::Storage(_)) => return Err(self.suspend(rt, error)),
                     Err(error) => return Err(io::Error::other(error)),
                 };
                 self.custody = match actions::read_custody(
@@ -354,10 +360,10 @@ impl State {
                     &rt.writer,
                     &self.log,
                     node,
-                    &rt.engine,
+                    &self.engine,
                 ) {
                     Ok(custody) => custody,
-                    Err(error) => return Err(self.suspend(error)),
+                    Err(error) => return Err(self.suspend(rt, error)),
                 };
                 self.publish(rt)?;
                 Ok(json!({"type":"adopted","key":key.as_str(),"version":version}))
@@ -365,11 +371,21 @@ impl State {
         }
     }
 
-    fn suspend(&mut self, error: key::Error) -> io::Error {
-        Arc::make_mut(&mut self.log).suspend_writer();
+    fn stop_workloads(&mut self, rt: &Runtime) {
         self.active = None;
         self.name = None;
+        if rt.settings.gpg.is_some() {
+            self.engine = Catalog::default();
+        }
         self.outgoing.clear();
+        self.deliveries.clear();
+        rt.sessions.clear();
+        self.workloads.clear();
+    }
+
+    pub(crate) fn suspend(&mut self, rt: &Runtime, error: key::Error) -> io::Error {
+        Arc::make_mut(&mut self.log).suspend_writer();
+        self.stop_workloads(rt);
         self.warning = Some(error.to_string());
         self.refresh();
         io::Error::other(error)
@@ -381,7 +397,7 @@ impl Runtime {
         context: &Context,
         writer: Writer,
         settings: Settings,
-        engine: Fake,
+        engine: Catalog,
     ) -> io::Result<Self> {
         let local = load_key(context)?;
         let mut log = Log::read(context).map_err(io::Error::other)?;
@@ -392,26 +408,29 @@ impl Runtime {
         }
         log.reconcile(context, &writer).map_err(io::Error::other)?;
         let record = crate::record::Record::recover(context, &writer, OffsetDateTime::now_utc())?;
-        let state = Mutex::new(State::new(log, &settings));
+        let state = Mutex::new(State::new(log, &settings, engine));
         let rt = Self {
             context: context.clone(),
             writer,
             record,
             settings,
             slots: Slots::default(),
-            engine,
+            sessions: control::Sessions::default(),
+            workload_owner: Mutex::default(),
+            cache: Mutex::default(),
             state,
         };
         rt.state().activate(&rt, local)?;
+        rt.inventory()?;
         Ok(rt)
     }
     pub fn writer(&self) -> &Writer {
         &self.writer
     }
     pub fn submit(&self, body: &[u8], signatures: &[u8]) -> Result<(), fleet::Error> {
-        let mut state = self.state();
-        let serial = state.log.serial() + 1;
-        state.append(self, serial, body, signatures)
+        let mut snapshot = self.state().log.as_ref().clone();
+        let serial = snapshot.serial() + 1;
+        self.append(&mut snapshot, serial, body, signatures)
     }
     pub(crate) fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().expect("state lock")
@@ -428,8 +447,15 @@ impl Runtime {
         {
             return Err(fleet::Error::OutOfOrder);
         }
+        let was_active = state.active.is_some();
         let result = state.append(self, n, body, sigs);
         *snapshot = state.log.as_ref().clone();
+        let newly_active = !was_active && state.active.is_some();
+        drop(state);
+        if newly_active && let Err(error) = self.inventory() {
+            diagnostic("error", error);
+            return Err(fleet::Error::Suspended);
+        }
         result
     }
 
@@ -481,11 +507,20 @@ impl Runtime {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
                 let from = session.peer.clone();
-                let response = session.while_waiting(|| {
-                    self.execute(from.as_str(), &raw, OffsetDateTime::now_utc, |_| {
-                        crate::perform::Execution::Timeout
-                    })
-                })?;
+                let response =
+                    self.execute(from.as_str(), &raw, OffsetDateTime::now_utc, |step| {
+                        use crate::{link::Wait, perform::Execution, request::Reason};
+                        let log = self.state().log.clone();
+                        let Ok(at) = NodeName::parse(&step.request.performer) else {
+                            return Execution::NotStarted(Reason::Malformed);
+                        };
+                        if session.waiting(&log, Wait::Engine, &at).is_err() {
+                            return Execution::NotStarted(Reason::CutOff);
+                        }
+                        session
+                            .while_waiting(|| Ok(self.dispatch(step)))
+                            .unwrap_or(Execution::NotStarted(Reason::CutOff))
+                    })?;
                 let current = self.state().log.clone();
                 let sent = session.reply(&current, &response.reply);
                 if let Some((receiver, envelope, reply)) = response.delivery {
@@ -706,6 +741,95 @@ impl Runtime {
             delay = (delay * 2).min(30);
         }
     }
+
+    fn inventory(&self) -> io::Result<()> {
+        self.collect_inventory()?;
+        self.resume_workloads()
+    }
+
+    fn collect_inventory(&self) -> io::Result<()> {
+        let Some(config) = &self.settings.gpg else {
+            return Ok(());
+        };
+        let snapshot = {
+            let state = self.state();
+            if state.active.is_none() {
+                return Ok(());
+            }
+            state.log.clone()
+        };
+        let mut cache = self.cache.lock().expect("inventory");
+        let result = actions::call_gpg_agent::inventory(config, &mut cache);
+        let mut state = self.state();
+        if !Arc::ptr_eq(&snapshot, &state.log) {
+            return Ok(());
+        }
+        let Some(name) = state.name.clone() else {
+            return Ok(());
+        };
+        let catalog = result.as_ref().cloned().unwrap_or_default();
+        if catalog != state.engine {
+            let custody = actions::read_custody(
+                &self.context,
+                &self.writer,
+                &state.log,
+                name.as_str(),
+                &catalog,
+            )
+            .map_err(|error| state.suspend(self, error))?;
+            state.engine = catalog;
+            state.custody = custody;
+            state.publish(self)?;
+        }
+        result.map(|_| ())
+    }
+
+    pub(crate) fn serve_gpg(&self, socket: std::os::unix::net::UnixStream) -> io::Result<()> {
+        let state = self.state();
+        if state.active.is_none() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        let version = state
+            .engine
+            .engines
+            .iter()
+            .find(|e| e.kind == crate::engine::Kind::Gpg)
+            .and_then(|e| e.data.clone())
+            .ok_or(io::ErrorKind::NotConnected)?;
+        drop(state);
+        let dialect = Dialect::GpgAgent;
+        crate::engine::gpg::serve(
+            socket,
+            &version,
+            |token, stream| self.sessions.bind(token, stream).ok(),
+            |session| {
+                if session.live() {
+                    self.listed(dialect)
+                } else {
+                    Vec::new()
+                }
+            },
+            |session, operation, handle, input| {
+                let result =
+                    self.ask_for(Some(session), dialect, operation, handle, input, |step| {
+                        self.dispatch(step)
+                    });
+                let notice = match &result {
+                    Err(reason) => Some((*reason, reason.label())),
+                    Ok((outcome, _)) if outcome.reason != crate::request::Reason::None => {
+                        Some((outcome.reason, outcome.detail.as_str()))
+                    }
+                    _ => None,
+                };
+                if let Some((code, text)) = notice {
+                    session
+                        .notice(code, text)
+                        .map_err(|_| crate::request::Reason::CutOff)?
+                }
+                result
+            },
+        )
+    }
 }
 
 pub fn run(context: &Context) -> io::Result<()> {
@@ -713,7 +837,13 @@ pub fn run(context: &Context) -> io::Result<()> {
         .run(context)
         .map_err(io::Error::other)?;
     let settings = Settings::load()?;
-    let rt = Arc::new(Runtime::open(context, writer, settings, Fake::default())?);
+    let rt = Arc::new(Runtime::open(
+        context,
+        writer,
+        settings,
+        Catalog::default(),
+    )?);
+    rt.bind_workloads()?;
     let admin = BindLocalSocket {
         endpoint: control::Endpoint::Admin,
     }
@@ -747,6 +877,9 @@ pub fn run(context: &Context) -> io::Result<()> {
     thread::spawn(move || {
         loop {
             thread::sleep(Duration::from_secs(5));
+            if let Err(error) = timer.inventory() {
+                diagnostic("error", error)
+            }
             let mut state = timer.state();
             state.refresh();
             if state.last_issue.elapsed() >= Duration::from_secs(30)
@@ -761,9 +894,20 @@ pub fn run(context: &Context) -> io::Result<()> {
             Ok(mut stream) => {
                 let node = rt.clone();
                 thread::spawn(move || {
-                    if let Err(error) =
-                        control::serve(&mut stream, |request| node.state().handle(&node, request))
-                    {
+                    if let Err(error) = control::serve(&mut stream, |request| {
+                        if matches!(request, Request::Adopt { .. }) {
+                            node.inventory()?
+                        }
+                        let mut state = node.state();
+                        let inactive = state.active.is_none();
+                        let response = state.handle(&node, request)?;
+                        let activated = inactive && state.active.is_some();
+                        drop(state);
+                        if activated {
+                            node.inventory()?;
+                        }
+                        Ok(response)
+                    }) {
                         diagnostic("warn", error)
                     }
                 });

@@ -1,2 +1,115 @@
 pub mod gpg;
 pub mod ssh;
+
+use crate::actions::{start_tool::StartTool, stop_tool::StopTool};
+use crate::config::Context;
+use crate::control::{self, Endpoint, NodeSession};
+use std::env;
+use std::io;
+use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus};
+use std::thread;
+use std::time::Duration;
+
+#[derive(Debug, thiserror::Error)]
+enum Error {
+    #[error("{0}")]
+    Usage(String),
+    #[error("{0}")]
+    Refused(String),
+    #[error("pqp-agent does not answer at {}",.0.display())]
+    Unavailable(PathBuf),
+    #[error("{0}")]
+    Tool(#[from] io::Error),
+}
+
+impl Error {
+    fn status(&self) -> u8 {
+        match self {
+            Self::Usage(_) => 64,
+            Self::Refused(_) => 77,
+            Self::Unavailable(_) | Self::Tool(_) => 75,
+        }
+    }
+}
+
+fn exit_status(status: ExitStatus) -> u8 {
+    status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().expect("terminated child")) as u8
+}
+
+fn node_session(context: &Context) -> Result<NodeSession, Error> {
+    if env::var_os("PQP_ASKER").is_some() {
+        return Err(Error::Refused(
+            "asker-unknown: pinned sessions unavailable".into(),
+        ));
+    }
+    let description = env::var_os("PQP_DESCRIPTION")
+        .unwrap_or_default()
+        .into_string()
+        .map_err(|_| Error::Usage("PQP_DESCRIPTION must be UTF-8".into()))?;
+    NodeSession::open(context, description).map_err(|error| match error {
+        control::Error::Unavailable(_) => {
+            Error::Unavailable(context.runtime_directory.join(Endpoint::Node.filename()))
+        }
+        control::Error::Refused(reason) => Error::Refused(reason),
+    })
+}
+
+fn run(context: &Context, session: &NodeSession, command: &mut Command) -> Result<u8, Error> {
+    let mut child = StartTool {
+        command: command.into(),
+    }
+    .run(context)?;
+    thread::scope(|scope| {
+        let reader = scope.spawn(|| session.notifications(|text| eprintln!("pqp: {text}")));
+        let result = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(exit_status(status)),
+                Ok(None) if reader.is_finished() => {
+                    break Err(Error::Unavailable(
+                        context.runtime_directory.join(Endpoint::Node.filename()),
+                    ));
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(10)),
+                Err(error) => break Err(Error::Tool(error)),
+            }
+        };
+        session.close();
+        if result.is_err() {
+            StopTool {
+                child: child.into(),
+            }
+            .run(context)?;
+        }
+        reader.join().expect("session reader").or_else(|error| {
+            if matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::NotConnected
+                    | io::ErrorKind::ConnectionReset
+            ) {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })?;
+        result
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    #[test]
+    fn preserves_the_tool_status_and_reports_signals() {
+        assert_eq!(exit_status(ExitStatus::from_raw(0)), 0);
+        assert_eq!(exit_status(ExitStatus::from_raw(2 << 8)), 2);
+        assert_eq!(exit_status(ExitStatus::from_raw(15)), 143);
+    }
+}

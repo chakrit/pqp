@@ -63,15 +63,16 @@ pub struct Local {
 }
 
 impl Settings {
-    pub fn load() -> io::Result<Self> {
+    fn source() -> io::Result<String> {
         let path = location("XDG_CONFIG_HOME")
             .or_else(|| location("HOME").map(|home| home.join(".config")))
             .ok_or_else(|| invalid("set XDG_CONFIG_HOME or HOME"))?
             .join("pqp/agent.toml");
-        let input = fs::read_to_string(&path).map_err(|error| {
-            io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-        })?;
-        Self::parse(&input)
+        fs::read_to_string(&path)
+            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+    }
+    pub fn load() -> io::Result<Self> {
+        Self::parse(&Self::source()?)
     }
 
     pub fn parse(input: &str) -> io::Result<Self> {
@@ -175,6 +176,19 @@ fn directory(path: &Path) -> io::Result<PathBuf> {
 }
 
 impl Gpg {
+    pub fn load_front() -> io::Result<Option<Self>> {
+        let doc: Document =
+            toml::from_str(&Settings::source()?).map_err(|e| invalid(&e.to_string()))?;
+        doc.gpg
+            .map(|gpg| {
+                Gpg {
+                    keys_home: None,
+                    ..gpg
+                }
+                .validate()
+            })
+            .transpose()
+    }
     fn validate(self) -> io::Result<Self> {
         let program = expand(self.program)?;
         executable(&program)?;

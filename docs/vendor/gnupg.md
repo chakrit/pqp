@@ -103,6 +103,11 @@ NEWS mentions ML-DSA only for `gpgsm` in 2.5.25 (`secondary`). SLH-DSA: not foun
   `~/.gnupg` was off limits.
 - `gpgconf --homedir <dir> --create-socketdir` and `--remove-socketdir` make and remove
   the directory. `checked (ga42)`.
+- With GnuPG 2.4.7 in the Debian contract image without a user runtime directory,
+  `--create-socketdir` fails but `--list-dirs agent-socket` selects the existing
+  non-default home. Git 2.47.3 signed and verified commits and tags, and git-crypt
+  0.7.0 unlocked a repository through that socket. Checked on 2026-12-20 with
+  `tests/end_to_end.rs`, Dagu run `pqp-1220-1a-s6contract3`.
 - A regular file at the socket path holding `%Assuan%\nsocket=<path>\n` redirects `gpg`
   to `<path>`. `checked (ga42)`, section 5.
 - Redirect file rules: no white space, both lines end in a single LF, no extra lines,
@@ -530,6 +535,9 @@ Line format:
 - `D` data: exactly one space after `D`; the bytes `%`, CR and LF are sent as `%25`,
   `%0D` and `%0A` (upper-case hex); every other byte is sent raw. `checked (upstream)`:
   the two pages above; all three escapes were seen on ga42.
+  GnuPG 2.4.7 sent a literal NUL in a ciphertext data line during
+  `every_generated_key_step_round_trips` in Dagu run `pqp-1220-1a-s6contract4`
+  on 2026-12-20.
 - `SETKEYDESC` text: space as `+`, LF as `%0A`, `"` as `%22`. `checked (ga42)`.
 
 ## 7. `extra-socket` (restricted mode)

@@ -1,4 +1,111 @@
+use base64ct::{Base64, Encoding};
 use pqp::link::Wire;
+use pqp::{
+    actions::{MakeStateDirectories, Writer},
+    command,
+    config::Context,
+    fleet::{Log, version},
+    link::Endpoint,
+    name::NodeName,
+    shipped::{ActiveNodeKey, NodeKey, SignAlgorithm},
+};
+use tempfile::TempDir;
+
+pub struct Node {
+    pub _dir: TempDir,
+    pub context: Context,
+    pub writer: Writer,
+    pub log: Log,
+}
+impl Node {
+    pub fn new(name: &str) -> (Self, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        let context = Context::new(path.join("state/pqp"), path.join("runtime/pqp"));
+        let enrollment = command::init(&context, &NodeName::parse(name).unwrap(), &[]).unwrap();
+        let writer = MakeStateDirectories.run(&context).unwrap();
+        (
+            Self {
+                _dir: dir,
+                context,
+                writer,
+                log: Log::default(),
+            },
+            enrollment,
+        )
+    }
+    pub fn endpoint(&mut self) -> Endpoint<'_> {
+        Endpoint {
+            context: &self.context,
+            writer: &self.writer,
+            log: &mut self.log,
+        }
+    }
+    pub fn join(&mut self, anchor: &str) {
+        pqp::actions::WriteAnchor {
+            writer: &self.writer,
+            digest: anchor,
+        }
+        .run(&self.context)
+        .unwrap();
+        self.log = Log::read(&self.context).unwrap();
+    }
+    pub fn append(&mut self, keys: &ActiveNodeKey, change: &str, indices: &[usize]) {
+        let serial = self.log.serial() + 1;
+        let body = format!(
+            "format=1\nserial={serial}\nissued='2026-12-20T00:00:00Z'\nprevious='{}'\n{change}",
+            self.log.digest()
+        );
+        self.log
+            .append(
+                &self.context,
+                &self.writer,
+                serial,
+                body.as_bytes(),
+                &sign(keys, &body, indices),
+            )
+            .unwrap();
+    }
+}
+pub fn sign(keys: &ActiveNodeKey, body: &str, indices: &[usize]) -> Vec<u8> {
+    let mut signatures = String::new();
+    for &i in indices {
+        let k = &keys.sign_keys()[i];
+        let id = version(&k.public_key());
+        let sig = k
+            .sign(format!("pqp-v1 statement\n{body}").as_bytes())
+            .unwrap();
+        signatures.push_str(&format!(
+            "[[signature]]\nversion='{}'\nvalue='{}'\n",
+            id.as_str(),
+            Base64::encode_string(&sig)
+        ));
+    }
+    signatures.into_bytes()
+}
+pub fn fleet(first: &mut Node, nodes: &str) -> ActiveNodeKey {
+    use SignAlgorithm::*;
+    let keys = NodeKey::generate(&[Ed25519, MlDsa65, SlhDsaSha2128s]).unwrap();
+    let public = keys.signing_public_keys();
+    let keys = keys.activate(&public).unwrap();
+    let mut body = String::from("format=1\nserial=1\nissued='2026-12-20T00:00:00Z'\n");
+    for k in keys.sign_keys() {
+        let label = k.algorithm().label();
+        body.push_str(&format!(
+            "[[algorithm]]\nlabel='{label}'\n[[fleet-key]]\nalgorithm='{label}'\npublic='{}'\n",
+            Base64::encode_string(&k.public_key())
+        ));
+    }
+    body.push_str(nodes);
+    first.log = Log::found(
+        &first.context,
+        &first.writer,
+        body.as_bytes(),
+        &sign(&keys, &body, &[0, 1, 2]),
+    )
+    .unwrap();
+    keys
+}
 use std::io::{self, Cursor, Read, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Instant;

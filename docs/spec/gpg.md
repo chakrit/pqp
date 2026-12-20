@@ -174,8 +174,9 @@ The last row covers `GENKEY`, `READKEY`, `IMPORT_KEY`, `EXPORT_KEY`, `DELETE_KEY
 
 **`D` lines.** One space after `D`; the bytes `%`, CR, and LF are written `%25`, `%0D`,
 `%0A`; data that does not fit a line continues on the next `D` line. The server applies
-this when it writes keygrip lists. It never decodes or re-encodes `D` lines that belong
-to a step.
+this when it writes keygrip lists. GnuPG sends NUL as a literal byte in binary
+data (`../vendor/gnupg.md`, section 6). The server forwards each step's `D` lines
+byte for byte, including any NUL in the payload.
 
 **A completed step** is handed to the asking-node procedure of `requests.md` with:
 dialect `gpg-agent`; the operation; the handle, which is the keygrips of the collected
@@ -249,7 +250,8 @@ A Kyber key gives two `SETKEY` lines (the second with `--another`), `PKDECRYPT
 The input is refused with `step-invalid` unless all of these hold:
 
 1. It is at most `INPUT_MAX` bytes, ends in LF, and splits into lines of at most 999
-   bytes that contain no CR and no NUL.
+   bytes that contain no CR. NUL is allowed only in the payload following the
+   `D ` prefix of a data line.
 2. Its lines match the row for the request's operation in the table above, with these
    line shapes: a key line is the verb, optionally `--another`, and exactly 40 hex
    digits; `SETHASH`, `PKSIGN`, and `PKDECRYPT` are the verb alone or the verb, a space,

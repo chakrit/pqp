@@ -1,5 +1,5 @@
 #![deny(warnings)]
 
-fn main() {
-    println!("pqp {}", env!("CARGO_PKG_VERSION"));
+fn main() -> std::process::ExitCode {
+    pqp::front::gpg::main()
 }

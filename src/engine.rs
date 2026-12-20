@@ -4,6 +4,19 @@ pub mod openssh;
 use crate::name::Dialect;
 use serde::{Deserialize, Deserializer, Serialize};
 
+pub fn gpg_handle(text: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    for grip in text.split(',') {
+        if bytes.len() >= 40 || grip.len() != 40 || !grip.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        for i in (0..40).step_by(2) {
+            bytes.push(u8::from_str_radix(&grip[i..i + 2], 16).ok()?);
+        }
+    }
+    Some(bytes)
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -98,19 +111,23 @@ pub struct Key {
     pub ready: bool,
 }
 
-#[derive(Clone, Default)]
-pub struct Fake {
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Catalog {
     pub engines: Vec<Inventory>,
     pub keys: Vec<Key>,
 }
 
-impl Fake {
+impl Catalog {
     pub(crate) fn valid_step(
         &self,
+        dialect: Dialect,
         operation: crate::name::Operation,
         handle: &[u8],
         input: &[u8],
     ) -> bool {
+        if dialect == Dialect::GpgAgent {
+            return gpg::valid_step(operation, handle, input);
+        }
         input
             .strip_prefix(operation.label().as_bytes())
             .and_then(|b| b.strip_prefix(&[0]))

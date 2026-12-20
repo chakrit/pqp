@@ -1,6 +1,6 @@
 use super::{Writer, at};
 use crate::config::Context;
-use crate::engine::{Fake, Kind};
+use crate::engine::{Catalog, Kind};
 use crate::fleet::Log;
 use crate::key::{Custody, Error, Table};
 use rustix::fs::{FlockOperation, OFlags, flock};
@@ -14,7 +14,7 @@ pub fn read_custody(
     writer: &Writer,
     log: &Log,
     node: &str,
-    engine: &Fake,
+    engine: &Catalog,
 ) -> Result<Custody, Error> {
     let state = writer.state(context)?;
     let path = state.path.join(FILE);
@@ -34,7 +34,7 @@ pub struct AppendCustodyEvent<'a> {
     pub writer: &'a Writer,
     pub log: &'a Log,
     pub node: &'a str,
-    pub engine: &'a Fake,
+    pub engine: &'a Catalog,
     pub table: &'a Table,
     pub key: &'a str,
     pub kind: Kind,
@@ -97,7 +97,7 @@ mod tests {
         let policy = toml::from_str("[[custody]]\nkey='signing'\nnodes=['writer','replica']")
             .expect("policy");
         let log = Log::with_policy(policy);
-        let engine = Fake {
+        let engine = Catalog {
             keys: vec![Key {
                 kind: Kind::Openssh,
                 handle: b"abc".as_slice().into(),
@@ -105,7 +105,7 @@ mod tests {
                 tool_algorithm: "future".into(),
                 ready: true,
             }],
-            ..Fake::default()
+            ..Catalog::default()
         };
         let table = Table::default();
         let adopt = AppendCustodyEvent {
@@ -153,8 +153,8 @@ mod tests {
         assert!(after.unadopted.is_empty());
         assert_eq!(after.claims[0]["current"], true);
         assert_eq!(after.claims[0]["state"], "ready");
-        let absent =
-            read_custody(&context, &writer, &log, "writer", &Fake::default()).expect("card absent");
+        let absent = read_custody(&context, &writer, &log, "writer", &Catalog::default())
+            .expect("card absent");
         assert_eq!(absent.claims[0]["state"], "absent");
         let replica_root = Context::new(path.join("replica-state"), path.join("replica-run"));
         let replica_writer = MakeStateDirectories

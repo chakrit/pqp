@@ -1,7 +1,6 @@
 //! Authorize and dispatch a private-key step, then decide whether to release its answer.
 use crate::{
     daemon::{Runtime, State},
-    engine::Fake,
     fleet::{self, Log},
     gossip::Position,
     key::{self, Standing},
@@ -16,6 +15,7 @@ use std::io;
 use time::{Duration, OffsetDateTime};
 
 pub enum Execution {
+    NotStarted(Reason),
     Done(zeroize::Zeroizing<Vec<u8>>),
     Failed(zeroize::Zeroizing<Vec<u8>>),
     Timeout,
@@ -27,6 +27,7 @@ pub struct Response {
 }
 
 pub struct Checked<'a> {
+    envelope: &'a Envelope,
     pub request: &'a Request,
     pub handle: Vec<u8>,
     receiver: SealPublicKey,
@@ -34,11 +35,11 @@ pub struct Checked<'a> {
 
 fn judge<'a>(
     state: &State,
-    engine: &Fake,
-    env: &Envelope,
+    env: &'a Envelope,
     request: &'a Request,
 ) -> Result<Checked<'a>, Reason> {
     let log = &state.log;
+    let engine = &state.engine;
     let receiver = log
         .receiver(&request.receiver)
         .and_then(|bytes| SealPublicKey::from_bytes(bytes).ok())
@@ -97,7 +98,7 @@ fn judge<'a>(
     if request.parent.is_some()
         || !matches!(request.operation, Operation::Sign | Operation::Decrypt)
         || request.dialect.label() != row.claim.dialect.as_ref()
-        || !engine.valid_step(request.operation, &handle, &request.input)
+        || !engine.valid_step(request.dialect, request.operation, &handle, &request.input)
     {
         return Err(Reason::StepInvalid);
     }
@@ -107,6 +108,7 @@ fn judge<'a>(
         .judge(request, log.pinned(&target.name), &approvals)
     {
         Verdict::Allowed => Ok(Checked {
+            envelope: env,
             request,
             handle,
             receiver,
@@ -155,8 +157,69 @@ impl ResultLine<'_> {
 }
 
 impl Runtime {
+    pub(crate) fn dispatch(&self, step: &Checked<'_>) -> Execution {
+        // The waiting notice may have blocked since the initial authorization.
+        {
+            let state = self.state();
+            let request = step.request;
+            if let Err(reason) = check_position(&state.log, &request.fleet)
+                .and_then(|_| step.envelope.verify(&state.log, request))
+                .and_then(|_| judge(&state, step.envelope, request))
+                .and_then(|_| check_expiry(request.expires, OffsetDateTime::now_utc()))
+            {
+                return Execution::NotStarted(reason);
+            }
+        }
+        match (&self.settings.gpg, step.request.dialect) {
+            (Some(gpg), Dialect::GpgAgent) => crate::actions::call_gpg_agent::perform(gpg, step),
+            _ => Execution::Timeout,
+        }
+    }
+
+    pub(crate) fn listed(&self, dialect: Dialect) -> Vec<Vec<u8>> {
+        let mut state = self.state();
+        state.refresh();
+        let Some(local) = state.name.as_ref() else {
+            return Vec::new();
+        };
+        let asker = format!("node/{}", local.as_str());
+        state
+            .keys()
+            .rows
+            .into_iter()
+            .filter(|r| {
+                r.claim.dialect.as_ref() == dialect.label()
+                    && r.standing == Standing::Usable
+                    && [Operation::Sign, Operation::Decrypt].into_iter().any(|op| {
+                        (op != Operation::Sign || r.current)
+                            && state.log.permits(
+                                &asker,
+                                local.as_str(),
+                                &r.holder,
+                                &r.claim.key,
+                                op,
+                            )
+                    })
+            })
+            .filter_map(|r| Base64::decode_vec(&r.claim.handle).ok())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     pub fn ask(
         &self,
+        dialect: Dialect,
+        operation: Operation,
+        handle: &[u8],
+        input: &[u8],
+        engine: impl FnOnce(&Checked<'_>) -> Execution,
+    ) -> Result<(Outcome, Option<Opened>), Reason> {
+        self.ask_for(None, dialect, operation, handle, input, engine)
+    }
+    pub(crate) fn ask_for(
+        &self,
+        binding: Option<&crate::control::Binding>,
         dialect: Dialect,
         operation: Operation,
         handle: &[u8],
@@ -223,12 +286,15 @@ impl Runtime {
                 receiver: local.as_str().into(),
                 expires: now + Duration::seconds(10),
                 fleet: position,
-                description: String::new(),
+                description: binding.map_or("", |b| b.description()).into(),
                 parent: None,
             };
             let (envelope, wait) = {
                 let state = self.state();
                 check_position(&state.log, &request.fleet)?;
+                if binding.is_some_and(|b| !b.live()) {
+                    return Err(Reason::AskerSigningFailed);
+                }
                 let wait =
                     match state
                         .log
@@ -247,6 +313,9 @@ impl Runtime {
                     wait,
                 )
             };
+            if binding.is_some_and(|b| !b.live()) {
+                return Err(Reason::CutOff);
+            }
             let reply = if let Some((session, _slot)) = connection {
                 let log = self.state().log.clone();
                 check_position(&log, &request.fleet)?;
@@ -255,7 +324,7 @@ impl Runtime {
                         &log,
                         &envelope,
                         start + std::time::Duration::from_secs(wait),
-                        |_, _| Ok(()),
+                        |wait, at| binding.map_or(Ok(()), |b| b.waiting(wait, at)),
                     )
                     .map_err(|e| {
                         e.get_ref()
@@ -265,10 +334,21 @@ impl Runtime {
                     })?
             } else {
                 let raw = serde_json::to_vec(&envelope).map_err(|_| Reason::Malformed)?;
-                self.execute(local.as_str(), &raw, OffsetDateTime::now_utc, engine)
-                    .map_err(|_| Reason::CutOff)?
-                    .reply
+                self.execute(local.as_str(), &raw, OffsetDateTime::now_utc, |step| {
+                    if let Some(session) = binding
+                        && (session.waiting(crate::link::Wait::Engine, &local).is_err()
+                            || !session.live())
+                    {
+                        return Execution::NotStarted(Reason::CutOff);
+                    }
+                    engine(step)
+                })
+                .map_err(|_| Reason::CutOff)?
+                .reply
             };
+            if binding.is_some_and(|b| !b.live()) {
+                return Err(Reason::CutOff);
+            }
             return self.open_reply(&envelope, &reply);
         }
         Err(Reason::Unreachable)
@@ -375,13 +455,14 @@ impl Runtime {
             check_position(&state.log, &request.fleet)
                 .and_then(|_| check_expiry(request.expires, dispatch_time))
                 .and_then(|_| env.verify(&state.log, &request))
-                .and_then(|_| judge(&state, &self.engine, &env, &request))
+                .and_then(|_| judge(&state, &env, &request))
         };
-        let dispatched = checked.is_ok();
+        let mut dispatched = false;
         let (mut reason, mut sealed) = match checked {
             Err(reason) => (reason, None),
             Ok(step) => {
                 let result = engine(&step);
+                dispatched = !matches!(result, Execution::NotStarted(_));
                 let seal = |bytes: &[u8]| {
                     step.receiver
                         .seal_answer(&fleet::digest(&env.request), bytes)
@@ -389,6 +470,7 @@ impl Runtime {
                         .map_err(io::Error::other)
                 };
                 match result {
+                    Execution::NotStarted(reason) => (reason, None),
                     Execution::Done(bytes) => (Reason::None, seal(&bytes)?),
                     Execution::Failed(bytes) => (Reason::EngineFailed, seal(&bytes)?),
                     Execution::Timeout => (Reason::EngineTimeout, None),
@@ -401,7 +483,7 @@ impl Runtime {
         if dispatched
             && (!request.fleet.current(&state.log)
                 || env.verify(&state.log, &request).is_err()
-                || judge(&state, &self.engine, &env, &request).is_err())
+                || judge(&state, &env, &request).is_err())
         {
             reason = Reason::StateChanged;
             sealed = None;

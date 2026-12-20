@@ -1,7 +1,7 @@
 //! Custody claims and the ordered local history that establishes writer authority.
 use crate::{
     actions,
-    engine::{Fake, Key, Kind},
+    engine::{Catalog, Key, Kind},
     fleet::{Log, version},
     name::{Dialect, KeyName, RequestId, SignatureForm, VersionId},
 };
@@ -523,7 +523,7 @@ impl History {
         Ok(())
     }
 
-    fn inventory(mut self, engine: &Fake) -> Result<Custody, Error> {
+    fn inventory(mut self, engine: &Catalog) -> Result<Custody, Error> {
         let mut unadopted = Vec::new();
         for key in &engine.keys {
             let id = version(&key.handle);
@@ -564,7 +564,7 @@ impl Custody {
         bytes: &[u8],
         log: &Log,
         node: &str,
-        engine: &Fake,
+        engine: &Catalog,
     ) -> Result<Self, Error> {
         let mut history = History::default();
         for line in bytes.split_inclusive(|byte| *byte == b'\n') {
@@ -689,7 +689,7 @@ mod tests {
         next["request"] = json!("11111111111111111111111111111111");
         let added = format!("{first}\n{next}\n");
         let replay =
-            |text: &str| Custody::replay(text.as_bytes(), &log(), "writer", &Fake::default());
+            |text: &str| Custody::replay(text.as_bytes(), &log(), "writer", &Catalog::default());
         let state = replay(&added).expect("rotation");
         assert_eq!(state.claims.len(), 2);
         assert_eq!(state.claims[0].get("current"), None);
@@ -708,7 +708,7 @@ mod tests {
     fn incomplete_lines_duplicate_additions_and_unrelated_predecessors_stop_replay() {
         let first = event(b"first");
         let replay =
-            |text: &str| Custody::replay(text.as_bytes(), &log(), "writer", &Fake::default());
+            |text: &str| Custody::replay(text.as_bytes(), &log(), "writer", &Catalog::default());
         assert!(replay(&format!("{first}")).is_err());
         assert!(replay(&format!("{first}\n{first}\n")).is_err());
         let mut null_request = first.clone();

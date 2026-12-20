@@ -1,113 +1,18 @@
 //! link.md, "Fleet exchange" and "Identity".
-mod common;
+pub mod common;
 use base64ct::{Base64, Encoding};
+use common::{Node, fleet, sign};
 use pqp::{
     actions::{MakeStateDirectories, Writer},
-    command,
     config::Context,
-    fleet::{Log, version},
+    fleet::version,
     link::{Endpoint, Role},
     name::NodeName,
-    shipped::{ActiveNodeKey, NodeKey, SignAlgorithm},
+    shipped::{ActiveNodeKey, NodeKey},
 };
 use std::{io, thread};
 use tempfile::TempDir;
 
-struct Node {
-    _dir: TempDir,
-    context: Context,
-    writer: Writer,
-    log: Log,
-}
-impl Node {
-    fn new(name: &str) -> (Self, String) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().canonicalize().unwrap();
-        let context = Context::new(path.join("state/pqp"), path.join("runtime/pqp"));
-        let enrollment = command::init(&context, &NodeName::parse(name).unwrap(), &[]).unwrap();
-        let writer = MakeStateDirectories.run(&context).unwrap();
-        (
-            Self {
-                _dir: dir,
-                context,
-                writer,
-                log: Log::default(),
-            },
-            enrollment,
-        )
-    }
-    fn endpoint(&mut self) -> Endpoint<'_> {
-        Endpoint {
-            context: &self.context,
-            writer: &self.writer,
-            log: &mut self.log,
-        }
-    }
-    fn join(&mut self, anchor: &str) {
-        pqp::actions::WriteAnchor {
-            writer: &self.writer,
-            digest: anchor,
-        }
-        .run(&self.context)
-        .unwrap();
-        self.log = Log::read(&self.context).unwrap();
-    }
-    fn append(&mut self, keys: &ActiveNodeKey, change: &str, indices: &[usize]) {
-        let serial = self.log.serial() + 1;
-        let body = format!(
-            "format=1\nserial={serial}\nissued='2026-12-20T00:00:00Z'\nprevious='{}'\n{change}",
-            self.log.digest()
-        );
-        self.log
-            .append(
-                &self.context,
-                &self.writer,
-                serial,
-                body.as_bytes(),
-                &sign(keys, &body, indices),
-            )
-            .unwrap();
-    }
-}
-fn sign(keys: &ActiveNodeKey, body: &str, indices: &[usize]) -> Vec<u8> {
-    let mut signatures = String::new();
-    for &i in indices {
-        let k = &keys.sign_keys()[i];
-        let id = version(&k.public_key());
-        let sig = k
-            .sign(format!("pqp-v1 statement\n{body}").as_bytes())
-            .unwrap();
-        signatures.push_str(&format!(
-            "[[signature]]\nversion='{}'\nvalue='{}'\n",
-            id.as_str(),
-            Base64::encode_string(&sig)
-        ));
-    }
-    signatures.into_bytes()
-}
-fn fleet(first: &mut Node, nodes: &str) -> ActiveNodeKey {
-    use SignAlgorithm::*;
-    let keys = NodeKey::generate(&[Ed25519, MlDsa65, SlhDsaSha2128s]).unwrap();
-    let public = keys.signing_public_keys();
-    let keys = keys.activate(&public).unwrap();
-    let mut body = String::from("format=1\nserial=1\nissued='2026-12-20T00:00:00Z'\n");
-    for k in keys.sign_keys() {
-        let label = k.algorithm().label();
-        body.push_str(&format!(
-            "[[algorithm]]\nlabel='{label}'\n[[fleet-key]]\nalgorithm='{label}'\npublic='{}'\n",
-            Base64::encode_string(&k.public_key())
-        ));
-    }
-    body.push_str(nodes);
-    first.log = Log::found(
-        &first.context,
-        &first.writer,
-        body.as_bytes(),
-        &sign(&keys, &body, &[0, 1, 2]),
-    )
-    .unwrap();
-    keys
-}
 fn connect(
     a: &mut Node,
     b: &mut Node,
@@ -368,7 +273,7 @@ fn two_processes_discover_each_other() {
 
 use pqp::{
     daemon::Runtime,
-    engine::{Fake, Inventory, Key, Kind},
+    engine::{Catalog, Inventory, Key, Kind},
     gossip::Position,
     link::Incoming,
     name::{Dialect, Operation},
@@ -437,8 +342,8 @@ receivers=['second']
     )
 }
 
-fn step_engine() -> Fake {
-    Fake {
+fn step_engine() -> Catalog {
+    Catalog {
         engines: vec![Inventory {
             kind: Kind::Openssh,
             data: None,
@@ -456,7 +361,7 @@ fn step_engine() -> Fake {
     }
 }
 
-fn start_performer(context: &Context, writer: Writer, engine: Fake) -> Runtime {
+fn start_performer(context: &Context, writer: Writer, engine: Catalog) -> Runtime {
     let settings =
         pqp::config::Settings::parse("listen='0.0.0.0:8032'\naddresses=['second:8032']\npeers=[]")
             .unwrap();
@@ -948,7 +853,7 @@ fn record_cli_reads_private_history_during_service_and_after_restart() {
             "listen='0.0.0.0:8032'\naddresses=['second:8032']\npeers=[]",
         )
         .expect("settings");
-        Runtime::open(&node.context, writer, settings, Fake::default()).expect("startup")
+        Runtime::open(&node.context, writer, settings, Catalog::default()).expect("startup")
     };
     let runtime = start(node.writer);
     let empty = read(&[]);

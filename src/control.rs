@@ -1,25 +1,36 @@
-//! Local administration protocol (agent.md, "The control socket").
+//! Local administration and node sessions (agent.md, "The control socket").
+use crate::actions::{BindLocalSocket, call_gpg_agent};
 use crate::config::Context;
+use crate::daemon::Runtime;
 use crate::engine::Kind;
 use crate::fleet::{BODY_MAX, SIGNATURES_MAX};
-use crate::link::JSON_FRAME_MAX;
-use crate::name::KeyName;
+use crate::link::{JSON_FRAME_MAX, Wait};
+use crate::name::{KeyName, NodeName, RequestId};
+use crate::request::{self, DESCRIPTION_MAX, Reason};
 use base64ct::{Base64, Encoding};
 use rustix::process::geteuid;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 #[derive(Clone, Copy)]
 pub enum Endpoint {
     Admin,
+    Node,
+    Gpg,
 }
 
 impl Endpoint {
     pub(crate) fn filename(self) -> &'static str {
         match self {
             Self::Admin => "admin.sock",
+            Self::Node => "node.sock",
+            Self::Gpg => "S.gpg-agent",
         }
     }
 }
@@ -291,17 +302,528 @@ pub fn query(context: &Context, request: Request) -> Result<Value, Error> {
     }
 }
 
+impl Runtime {
+    // Runtime::open is also used by the in-memory mesh. Only run owns listeners.
+    pub(crate) fn bind_workloads(self: &Arc<Self>) -> io::Result<()> {
+        *self.workload_owner.lock().expect("workload owner") = Arc::downgrade(self);
+        self.resume_workloads()
+    }
+
+    pub(crate) fn resume_workloads(&self) -> io::Result<()> {
+        let owner = self.workload_owner.lock().expect("workload owner");
+        if owner.strong_count() == 0 {
+            return Ok(());
+        }
+        let snapshot = {
+            let state = self.state();
+            if state.active.is_none()
+                || !state.workloads.is_empty()
+                || (self.settings.gpg.is_some() && state.engine.engines.is_empty())
+            {
+                return Ok(());
+            }
+            state.log.clone()
+        };
+        // Socket discovery runs gpgconf, so it must not hold the fleet lock.
+        let gpg = if let Some(config) = &self.settings.gpg {
+            let path = call_gpg_agent::asking_socket(config)?;
+            let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            if path != parent.join(Endpoint::Gpg.filename()) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Some(Context::new(
+                self.context.state_directory.to_path_buf(),
+                parent.into(),
+            ))
+        } else {
+            None
+        };
+        let mut state = self.state();
+        if state.active.is_none() || !Arc::ptr_eq(&state.log, &snapshot) {
+            return Ok(());
+        }
+        let mut sockets = Vec::new();
+        if let Some(context) = gpg {
+            let runtime = owner.clone();
+            let socket = BindLocalSocket {
+                endpoint: Endpoint::Gpg,
+            }
+            .run(&context)?;
+            sockets.push(socket.serve(&context, move |stream| {
+                let node = runtime.upgrade().ok_or(io::ErrorKind::NotConnected)?;
+                node.serve_gpg(stream)
+            })?);
+        }
+        if self.settings.local.allow_node {
+            let runtime = owner.clone();
+            let socket = BindLocalSocket {
+                endpoint: Endpoint::Node,
+            }
+            .run(&self.context)?;
+            sockets.push(socket.serve(&self.context, move |stream| {
+                let node = runtime.upgrade().ok_or(io::ErrorKind::NotConnected)?;
+                node.sessions
+                    .serve(stream, || node.state().active.is_some())
+            })?);
+        }
+        state.workloads = sockets;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct Sessions {
+    active: Mutex<BTreeMap<String, Arc<Session>>>,
+}
+
+struct Session {
+    description: Box<str>,
+    channel: UnixStream,
+    writes: Mutex<()>,
+    active: AtomicBool,
+    tools: Mutex<Vec<Weak<UnixStream>>>,
+}
+
+// Keep the shutdown handle only while this tool connection is bound.
+#[derive(Clone)]
+pub struct Binding {
+    session: Arc<Session>,
+    _tool: Arc<UnixStream>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+enum Open {
+    Session { asker: Value, description: String },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+enum Grant {
+    Session {
+        token: String,
+        versions: Vec<Value>,
+        #[serde(rename = "ssh-socket")]
+        ssh_socket: Value,
+    },
+    Refused {
+        code: String,
+        text: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+enum Event {
+    Notice {
+        code: Reason,
+        text: String,
+    },
+    Waiting {
+        #[serde(rename = "for")]
+        wait: Wait,
+        at: String,
+    },
+}
+
+fn node_description(stream: &mut impl Read) -> io::Result<String> {
+    let Open::Session { asker, description } = receive(stream)?;
+    if !asker.is_null()
+        || description.len() > DESCRIPTION_MAX
+        || description.chars().any(char::is_control)
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(description)
+}
+
+fn refuse(stream: &mut UnixStream, code: Reason, text: &str) -> io::Result<()> {
+    send(
+        stream,
+        &Grant::Refused {
+            code: code.label().into(),
+            text: text.into(),
+        },
+    )
+}
+
+impl Sessions {
+    pub fn serve(&self, mut stream: UnixStream, allowed: impl FnOnce() -> bool) -> io::Result<()> {
+        let description = match node_description(&mut stream) {
+            Ok(description) => description,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                return refuse(&mut stream, Reason::Malformed, "invalid node session");
+            }
+            Err(error) => return Err(error),
+        };
+        let session = Arc::new(Session {
+            description: description.into(),
+            channel: stream.try_clone()?,
+            writes: Mutex::new(()),
+            active: AtomicBool::new(false),
+            tools: Mutex::default(),
+        });
+        let token = request::new_id().map_err(io::Error::other)?;
+        {
+            let mut active = self.active.lock().expect("session lock");
+            if active.contains_key(&token) {
+                return Err(invalid());
+            }
+            active.insert(token.clone(), Arc::clone(&session));
+        }
+        // Admission can inspect fleet state. Never hold the session map across it.
+        let result = if allowed() {
+            session.serve(&mut stream, &token)
+        } else {
+            refuse(
+                &mut stream,
+                Reason::StateChanged,
+                "node sessions unavailable",
+            )
+        };
+        session.close();
+        self.active.lock().expect("session lock").remove(&token);
+        result
+    }
+
+    pub fn bind(&self, token: &str, tool: &UnixStream) -> io::Result<Binding> {
+        let session = self
+            .active
+            .lock()
+            .expect("session lock")
+            .get(token)
+            .cloned()
+            .ok_or(io::ErrorKind::PermissionDenied)?;
+        let socket = Arc::new(tool.try_clone()?);
+        {
+            let mut tools = session.tools.lock().expect("tool lock");
+            if !session.live() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            tools.retain(|stream| stream.strong_count() > 0);
+            tools.push(Arc::downgrade(&socket));
+        }
+        Ok(Binding {
+            session,
+            _tool: socket,
+        })
+    }
+
+    pub fn clear(&self) {
+        let sessions = std::mem::take(&mut *self.active.lock().expect("session lock"));
+        for session in sessions.into_values() {
+            session.close();
+        }
+    }
+}
+
+fn disconnect(stream: &UnixStream) {
+    if let Err(error) = stream.shutdown(Shutdown::Both)
+        && error.kind() != io::ErrorKind::NotConnected
+    {
+        eprintln!("session shutdown: {error}");
+    }
+}
+
+impl Session {
+    fn serve(&self, stream: &mut UnixStream, token: &str) -> io::Result<()> {
+        self.active.store(true, Ordering::Release);
+        send(
+            stream,
+            &Grant::Session {
+                token: token.into(),
+                versions: Vec::new(),
+                ssh_socket: Value::Null,
+            },
+        )?;
+        // A node front cannot send signing replies or start a second conversation.
+        if stream.read(&mut [0])? != 0 {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn live(&self) -> bool {
+        // Only an idle, connected node front is live. Check before the reader
+        // thread has necessarily observed an EOF or an out-of-place message.
+        use rustix::net::{RecvFlags, recv};
+        self.active.load(Ordering::Acquire)
+            && matches!(
+                recv(
+                    &self.channel,
+                    &mut [0u8][..],
+                    RecvFlags::PEEK | RecvFlags::DONTWAIT
+                ),
+                Err(rustix::io::Errno::AGAIN)
+            )
+    }
+
+    fn close(&self) {
+        self.active.store(false, Ordering::Release);
+        disconnect(&self.channel);
+        let tools = std::mem::take(&mut *self.tools.lock().expect("tool lock"));
+        for stream in tools.into_iter().filter_map(|tool| tool.upgrade()) {
+            disconnect(&stream);
+        }
+    }
+
+    fn event(&self, event: Event) -> io::Result<()> {
+        let _write = self.writes.lock().expect("session write lock");
+        if !self.live() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        send(&mut &self.channel, &event)
+    }
+}
+
+impl Binding {
+    pub fn description(&self) -> &str {
+        &self.session.description
+    }
+    pub fn live(&self) -> bool {
+        self.session.live()
+    }
+    pub fn notice(&self, code: Reason, text: &str) -> io::Result<()> {
+        self.session.event(Event::Notice {
+            code,
+            text: text.into(),
+        })
+    }
+    pub fn waiting(&self, wait: Wait, at: &NodeName) -> io::Result<()> {
+        self.session.event(Event::Waiting {
+            wait,
+            at: at.as_str().into(),
+        })
+    }
+}
+
+pub(crate) struct NodeSession {
+    token: RequestId,
+    channel: UnixStream,
+}
+
+impl NodeSession {
+    pub fn open(context: &Context, description: String) -> Result<Self, Error> {
+        let path = context.runtime_directory.join(Endpoint::Node.filename());
+        let mut channel = UnixStream::connect(path)?;
+        verify_peer(&channel)?;
+        send(
+            &mut channel,
+            &Open::Session {
+                asker: Value::Null,
+                description,
+            },
+        )?;
+        match receive(&mut channel)? {
+            Grant::Session {
+                token,
+                versions,
+                ssh_socket,
+            } => {
+                if !versions.is_empty() || !ssh_socket.is_null() {
+                    return Err(invalid().into());
+                }
+                let token = RequestId::parse(&token).map_err(|_| invalid())?;
+                Ok(Self { token, channel })
+            }
+            Grant::Refused { code, text } => Err(Error::Refused(if code.is_empty() {
+                text
+            } else {
+                format!("{code}: {text}")
+            })),
+        }
+    }
+
+    pub fn token(&self) -> &str {
+        self.token.as_str()
+    }
+
+    pub fn notifications(&self, mut print: impl FnMut(String)) -> io::Result<()> {
+        loop {
+            match receive(&mut &self.channel)? {
+                Event::Notice { code, text } => {
+                    if code == Reason::None || text.chars().any(char::is_control) {
+                        return Err(invalid());
+                    }
+                    print(format!("{}: {text}", code.label()));
+                }
+                Event::Waiting { wait, at } => {
+                    NodeName::parse(&at).map_err(|_| invalid())?;
+                    let what = match wait {
+                        Wait::Approval => "approval",
+                        Wait::Engine => "engine",
+                    };
+                    print(format!("waiting for {what} at {at}"));
+                }
+            }
+        }
+    }
+
+    pub fn close(&self) {
+        // End the session while allowing the reader to drain queued notices.
+        if let Err(error) = self.channel.shutdown(Shutdown::Write)
+            && error.kind() != io::ErrorKind::NotConnected
+        {
+            disconnect(&self.channel);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        actions::MakeStateDirectories,
+        command,
+        config::Settings,
+        engine::Catalog,
+        key,
+        shipped::{NodeKey, SignAlgorithm},
+    };
     use serde_json::json;
     use std::io::Cursor;
+
+    fn inactive_node() -> (tempfile::TempDir, Arc<Runtime>) {
+        let dir = tempfile::tempdir().expect("node");
+        let root = dir.path().canonicalize().expect("root");
+        let context = Context::new(root.join("state"), root.join("run"));
+        let name = NodeName::parse("desk").expect("name");
+        command::init(&context, &name, &[SignAlgorithm::Ed25519]).expect("initialize");
+        command::join(&context, &format!("sha256:{}", "a".repeat(64))).expect("join");
+        let settings = Settings::parse(
+            "listen='0.0.0.0:8031'\naddresses=['desk:8031']\npeers=[]\n[local]\nallow-node=true",
+        )
+        .expect("settings");
+        let writer = MakeStateDirectories.run(&context).expect("lock");
+        let runtime = Runtime::open(&context, writer, settings, Catalog::default()).expect("open");
+        (dir, Arc::new(runtime))
+    }
+
+    #[test]
+    fn inactive_startup_leaves_workload_paths_untouched() {
+        let (_dir, node) = inactive_node();
+        let path = node.context.runtime_directory.join("node.sock");
+        std::fs::write(&path, b"unrelated").expect("existing file");
+        assert!(node.bind_workloads().is_ok());
+        assert_eq!(std::fs::read(path).expect("preserved"), b"unrelated");
+    }
+
+    #[test]
+    #[ignore = "binds a Unix socket in the contract job"]
+    fn activated_workloads_close_sessions_and_remove_endpoints_on_suspension() {
+        let (_dir, node) = inactive_node();
+        let path = node.context.runtime_directory.join("node.sock");
+        node.bind_workloads().expect("inactive startup");
+        assert!(!path.exists());
+        let key = NodeKey::generate(&[SignAlgorithm::Ed25519]).expect("key");
+        let versions = key.signing_public_keys();
+        node.state().active = Some(key.activate(&versions).expect("active identity"));
+        node.resume_workloads().expect("activated");
+        node.resume_workloads().expect("already listening");
+        let mut session = NodeSession::open(&node.context, String::new()).expect("session");
+        let _failure = node.state().suspend(&node, key::Error::History);
+        assert!(!path.exists());
+        session.channel.set_nonblocking(true).expect("nonblocking");
+        assert_eq!(session.channel.read(&mut [0]).expect("revocation"), 0);
+    }
 
     fn frame(message: &str) -> Cursor<Vec<u8>> {
         let length = u32::try_from(message.len() + 1)
             .expect("length")
             .to_be_bytes();
         Cursor::new([&length[..], b"J", message.as_bytes()].concat())
+    }
+
+    #[test]
+    fn node_sessions_require_explicit_null_asker_and_a_bounded_description() {
+        let mut input = frame(r#"{"type":"session","asker":null,"description":"sign release"}"#);
+        assert_eq!(
+            node_description(&mut input).ok().as_deref(),
+            Some("sign release")
+        );
+        for invalid in [
+            r#"{"type":"status"}"#,
+            r#"{"type":"session","description":""}"#,
+            r#"{"type":"session","asker":"owner","description":""}"#,
+            r#"{"type":"session","asker":null,"description":"line\nfeed"}"#,
+            r#"{"type":"session","asker":null,"description":"","extra":0}"#,
+        ] {
+            assert!(node_description(&mut frame(invalid)).is_err());
+        }
+        let long = json!({"type":"session","asker":null,"description":"x".repeat(257)});
+        assert!(node_description(&mut frame(&long.to_string())).is_err());
+    }
+
+    #[test]
+    #[ignore = "uses Unix socket pairs in the contract job"]
+    fn closing_a_session_revokes_its_token_and_tool_connections() {
+        let sessions = Sessions::default();
+        let (mut front, server) = UnixStream::pair().expect("control");
+        let (tool, mut peer) = UnixStream::pair().expect("tool");
+        send(
+            &mut front,
+            &json!({"type":"session","asker":null,"description":"release"}),
+        )
+        .expect("request");
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| sessions.serve(server, || true));
+            let session = receive::<Value>(&mut front).expect("session");
+            let token = session["token"].as_str().expect("token");
+            assert_eq!(token.len(), 32);
+            assert_eq!(session["versions"], json!([]));
+            assert!(session["ssh-socket"].is_null());
+            let binding = sessions.bind(token, &tool).expect("bind");
+            assert!(binding.live());
+            assert_eq!(binding.description(), "release");
+            binding
+                .notice(Reason::NoCustody, "release")
+                .expect("notice");
+            assert_eq!(
+                receive::<Value>(&mut front).expect("notice"),
+                json!({"type":"notice","code":"no-custody","text":"release"})
+            );
+            drop(front);
+            worker.join().expect("thread").expect("close");
+            assert!(!binding.live());
+            assert!(sessions.bind(token, &tool).is_err());
+            assert_eq!(peer.read(&mut [0]).expect("peer"), 0);
+        });
+    }
+
+    #[test]
+    #[ignore = "uses Unix socket pairs in the contract job"]
+    fn fleet_change_closes_every_tool_bound_to_a_session() {
+        let sessions = Sessions::default();
+        let (mut front, server) = UnixStream::pair().expect("control");
+        send(
+            &mut front,
+            &json!({"type":"session","asker":null,"description":""}),
+        )
+        .expect("request");
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| sessions.serve(server, || true));
+            let session = receive::<Value>(&mut front).expect("session");
+            let token = session["token"].as_str().expect("token");
+            let (first, mut a) = UnixStream::pair().expect("first");
+            let (second, mut b) = UnixStream::pair().expect("second");
+            let first = sessions.bind(token, &first).expect("first binding");
+            let second = sessions.bind(token, &second).expect("second binding");
+            second
+                .waiting(Wait::Engine, &NodeName::parse("holder").expect("node"))
+                .expect("waiting");
+            assert_eq!(
+                receive::<Value>(&mut front).expect("event"),
+                json!({"type":"waiting","for":"engine","at":"holder"})
+            );
+            sessions.clear();
+            assert!(!first.live());
+            assert!(!second.live());
+            assert!(first.notice(Reason::CutOff, "stale").is_err());
+            assert_eq!(a.read(&mut [0]).expect("first shutdown"), 0);
+            assert_eq!(b.read(&mut [0]).expect("second shutdown"), 0);
+            assert_eq!(front.read(&mut [0]).expect("session ended"), 0);
+            worker.join().expect("worker").expect("closed");
+        });
     }
 
     #[test]

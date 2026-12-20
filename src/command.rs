@@ -351,23 +351,9 @@ fn handle(engine: &str, text: &str) -> Result<(Engine, Vec<u8>), Error> {
             }
             Ok((Engine::Openssh, blob))
         }
-        "gpg" => {
-            let grips: Vec<_> = text.split(',').collect();
-            if !(1..=2).contains(&grips.len())
-                || !grips.iter().all(|grip| {
-                    grip.len() == 40 && grip.bytes().all(|byte| byte.is_ascii_hexdigit())
-                })
-            {
-                return Err(Error::InvalidHandle);
-            }
-            let pairs = grips
-                .iter()
-                .flat_map(|grip| (0..40).step_by(2).map(move |i| &grip[i..i + 2]));
-            let bytes = pairs
-                .map(|pair| u8::from_str_radix(pair, 16).map_err(|_| Error::InvalidHandle))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok((Engine::Gpg, bytes))
-        }
+        "gpg" => crate::engine::gpg_handle(text)
+            .map(|bytes| (Engine::Gpg, bytes))
+            .ok_or(Error::InvalidHandle),
         _ => Err(Error::InvalidHandle),
     }
 }

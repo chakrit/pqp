@@ -4,10 +4,15 @@ use super::directory::{Access, Directory};
 use super::remove_local_socket::SocketFile;
 use crate::config::Context;
 use crate::control::{Endpoint, verify_peer};
+use crate::daemon::diagnostic;
+use rustix::event::{PollFd, PollFlags, poll};
 use std::fs::{self, Permissions};
 use std::io;
+use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::{Arc, Weak};
+use std::thread::{self, JoinHandle};
 
 pub struct BindLocalSocket {
     pub endpoint: Endpoint,
@@ -16,6 +21,13 @@ pub struct BindLocalSocket {
 pub struct BoundSocket {
     listener: UnixListener,
     pub(super) file: SocketFile,
+    serving: Option<Serving>,
+}
+
+struct Serving {
+    context: Context,
+    stop: UnixStream,
+    listener: JoinHandle<()>,
 }
 
 impl BindLocalSocket {
@@ -41,7 +53,11 @@ impl BindLocalSocket {
             file.remove(context)?;
             return Err(error);
         }
-        Ok(BoundSocket { listener, file })
+        Ok(BoundSocket {
+            listener,
+            file,
+            serving: None,
+        })
     }
 }
 
@@ -51,13 +67,157 @@ impl BoundSocket {
         verify_peer(&stream)?;
         Ok(stream)
     }
+
+    pub(crate) fn serve(
+        mut self,
+        context: &Context,
+        handle: impl Fn(UnixStream) -> io::Result<()> + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        match start(&self.listener, context, handle) {
+            Ok(listener) => {
+                self.serving = Some(listener);
+                Ok(self)
+            }
+            Err(error) => {
+                self.file.remove(context)?;
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Drop for BoundSocket {
+    fn drop(&mut self) {
+        let Some(service) = self.serving.take() else {
+            return;
+        };
+        drop(service.stop);
+        if service.listener.join().is_err() {
+            diagnostic("error", "workload listener panicked");
+        }
+        if let Err(error) = self.file.remove(&service.context) {
+            diagnostic("error", error);
+        }
+    }
+}
+
+// Wake a blocked accept without connecting to a possibly replaced pathname.
+fn start(
+    listener: &UnixListener,
+    context: &Context,
+    handle: impl Fn(UnixStream) -> io::Result<()> + Send + Sync + 'static,
+) -> io::Result<Serving> {
+    let (stop, done) = UnixStream::pair()?;
+    let socket = listener.try_clone()?;
+    socket.set_nonblocking(true)?;
+    let handle = Arc::new(handle);
+    let listener = thread::Builder::new().spawn(move || {
+        let mut clients = Vec::<Weak<UnixStream>>::new();
+        let mut fds = [
+            PollFd::new(&done, PollFlags::IN),
+            PollFd::new(&socket, PollFlags::IN),
+        ];
+        loop {
+            match poll(&mut fds, None) {
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(error) => {
+                    diagnostic("error", error);
+                    break;
+                }
+                Ok(_) if !fds[0].revents().is_empty() => break,
+                Ok(_) => (),
+            }
+            let (stream, _) = match socket.accept() {
+                Ok(connection) => connection,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => {
+                    diagnostic("warn", error);
+                    continue;
+                }
+            };
+            let shutdown = match stream
+                .set_nonblocking(false)
+                .and_then(|_| verify_peer(&stream))
+                .and_then(|_| stream.try_clone())
+            {
+                Ok(connection) => Arc::new(connection),
+                Err(error) => {
+                    diagnostic("warn", error);
+                    continue;
+                }
+            };
+            clients.retain(|client| client.strong_count() > 0);
+            clients.push(Arc::downgrade(&shutdown));
+            let run = handle.clone();
+            if let Err(error) = thread::Builder::new().spawn(move || {
+                let _shutdown = shutdown;
+                if let Err(error) = run(stream) {
+                    diagnostic("warn", error);
+                }
+            }) {
+                diagnostic("error", error);
+            }
+        }
+        for stream in clients.into_iter().filter_map(|client| client.upgrade()) {
+            if let Err(error) = stream.shutdown(Shutdown::Both)
+                && error.kind() != io::ErrorKind::NotConnected
+            {
+                diagnostic("warn", error);
+            }
+        }
+    })?;
+    Ok(Serving {
+        context: context.clone(),
+        stop,
+        listener,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::actions::{MakeStateDirectories, RemoveLocalSocket};
+    use std::io::Read;
     use std::os::unix::fs::MetadataExt;
+    use std::sync::mpsc;
+
+    #[test]
+    #[ignore = "binds a Unix socket in the contract job"]
+    fn stopping_workloads_interrupts_unbound_clients_and_preserves_replacement() {
+        let tmp = tempfile::tempdir().expect("sandbox");
+        let root = tmp.path().canonicalize().expect("directory");
+        let ctx = Context::new(root.join("state"), root.join("runtime"));
+        let _writer = MakeStateDirectories.run(&ctx).expect("directories");
+        let path = ctx.runtime_directory.join("node.sock");
+        let (events, receive) = mpsc::channel();
+        let bound = BindLocalSocket {
+            endpoint: Endpoint::Node,
+        }
+        .run(&ctx)
+        .expect("bind");
+        let serving = bound
+            .serve(&ctx, move |mut stream| {
+                events.send("accepted").expect("signal");
+                assert_eq!(stream.read(&mut [0])?, 0);
+                events.send("ended").expect("signal");
+                Ok(())
+            })
+            .expect("listen");
+        let _client = UnixStream::connect(&path).expect("connect");
+        assert_eq!(receive.recv().expect("accept"), "accepted");
+        fs::rename(&path, ctx.runtime_directory.join("retired")).expect("move old socket");
+        fs::write(&path, b"replacement").expect("replacement file");
+        drop(serving);
+        assert_eq!(receive.recv().expect("shutdown"), "ended");
+        assert_eq!(fs::read(path).expect("preserved"), b"replacement");
+    }
 
     #[test]
     #[ignore = "binds a Unix socket in the contract job"]

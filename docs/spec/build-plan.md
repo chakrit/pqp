@@ -137,6 +137,20 @@ historical slice 1 result predates these checks.
   recipients, resource bounds and separate consent for each nested operation.
   Verify OS isolation before advertising service. Test refusal, cancellation and
   cleanup with real adapters. Disable serving on unsupported platforms.
+
+  Partial implementation in 6c6c480. Both fronts request streams. The serving
+  node refuses them until an isolation provider can verify the operator's profile.
+  Substitute processes exercise signed exits, cutoff, cleanup and terminal resize.
+  Real tool tests cover refusal without isolation. An interactive SSH login and
+  signing input larger than memory through isolated streams remain unverified.
+
+  Dagu `pqp-1220-1a-s9test4` compiled in 2m38s with Rust and Cargo 1.100.0.
+  All 220 tests passed in 7.15 s (7.14 s over budget). Clippy 0.1.100 passed.
+  `pqp-1220-1a-s9contract4` compiled in 5m16s with Rust and Cargo 1.100.1.
+  All 35 contracts passed with OpenSSL 3.5.10, including restoration after SIGTERM.
+  Image sha256:f92a0c5d4ccf6808781992b2632345d75a961eb40d01d0341ff2c9362bfa4e3b.
+  `pqp-1220-1a-s9build` built Linux binaries in 1m32s with Rust and Cargo
+  1.100.0 and cargo-zigbuild 0.22.1. The linker ignored a deprecated setting.
 - [ ] **10 — lifecycle.** Serialize management per name. Check simultaneous
   rotations, replica retirement, unavailable writers, offline handoff and migration
   reports that distinguish unresolved names from completed ones.

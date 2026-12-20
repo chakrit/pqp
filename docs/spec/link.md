@@ -686,13 +686,11 @@ identity are absent, since a node need not prove itself to itself.
 18. A node performing its own request still seals and opens the answer, so there is one
     path.
 
-## Not verified
+## Verification and limits
 
-- The handshake and the protected frames need the `hpke` crate to expose sender and
-  receiver contexts that seal and open successive messages with associated data, set up
-  with a caller-given `info`, for X-Wing. This is RFC 9180's interface; the crate at
-  0.15.2 was not read for it. `shipped-algorithms.md`, "What the first build slice must
-  prove", item 3, settles it. If the crate lacks it, stop and raise it.
+- The test `hpke_contexts_carry_associated_data_per_message_in_both_directions` in
+  `tests/shipped_algorithms.rs` verifies that `hpke` 0.15.3 exposes successive X-Wing
+  messages in both directions with caller-supplied `info` and associated data.
 - The handshake is pqp's own arrangement: two one-time HPKE setups bound by a common
   hash, followed by signatures over the transcript. Each part is standard; the
   arrangement has had no outside review (`architecture.md`, "Limits").

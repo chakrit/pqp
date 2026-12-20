@@ -255,6 +255,57 @@ fn unique<'a>(items: impl Iterator<Item = &'a str>) -> Result<(), Error> {
 }
 
 impl State {
+    pub(super) fn protected(&self) -> bool {
+        !self.banned.contains("x25519") || !self.banned.contains("ml-kem-768")
+    }
+
+    pub(super) fn local_name(&self, key: &ActiveNodeKey) -> Option<NodeName> {
+        let seal = key.seal_key().public_key().to_bytes();
+        self.nodes
+            .iter()
+            .find(|(_, node)| node.seal == seal)
+            .map(|(name, _)| name.clone())
+    }
+
+    /// requests.md, "Checking a signature by a name". A listed banned
+    /// version may be present but never contributes to authorization.
+    pub(super) fn verifies_node(
+        &self,
+        name: &NodeName,
+        message: &[u8],
+        signatures: &[crate::signed::MeshSignature],
+    ) -> bool {
+        let Some(node) = self.nodes.get(name) else {
+            return false;
+        };
+        let mut seen = BTreeSet::new();
+        let expected = format!("node/{}", name.as_str());
+        for entry in signatures {
+            if entry.key.as_str() != expected
+                || entry.form != SignatureForm::Pqp
+                || !seen.insert(&entry.version)
+                || !node.sign.iter().any(|key| key.id == entry.version)
+            {
+                return false;
+            }
+        }
+        let mut allowed = node
+            .sign
+            .iter()
+            .filter(|key| self.allowed(key.algorithm.as_str()))
+            .peekable();
+        allowed.peek().is_some()
+            && allowed.all(|key| {
+                signatures
+                    .iter()
+                    .find(|entry| entry.version == key.id)
+                    .is_some_and(|entry| {
+                        crate::shipped::verify(&key.algorithm, &key.public, message, &entry.value)
+                            == crate::shipped::Verdict::Verified
+                    })
+            })
+    }
+
     fn allowed(&self, label: &str) -> bool {
         self.algorithms.contains_key(label) && !self.banned.contains(label)
     }

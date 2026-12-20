@@ -7,7 +7,7 @@ use crate::actions::{
     WriteAnchor, Writer,
 };
 use crate::config::Context;
-use crate::name::VersionId;
+use crate::name::{NodeName, VersionId};
 use crate::shipped::{self, ActiveNodeKey, NodeKey, Verdict};
 use crate::signed::{self, Kind};
 use base64ct::{Base64, Encoding};
@@ -192,6 +192,7 @@ struct Entry {
     issued: Box<str>,
     summary: String,
     body: Box<[u8]>,
+    signatures: Box<[u8]>,
 }
 
 struct Verified {
@@ -200,6 +201,43 @@ struct Verified {
 }
 
 impl Log {
+    pub(crate) fn digest_at(&self, serial: u64) -> Option<&str> {
+        if serial == 0 {
+            return Some(&self.anchor);
+        }
+        self.entries
+            .get(usize::try_from(serial - 1).ok()?)
+            .map(|entry| entry.digest.as_str())
+    }
+
+    pub(crate) fn pair(&self, serial: u64) -> Option<(&[u8], &[u8])> {
+        let entry = self
+            .entries
+            .get(usize::try_from(serial.checked_sub(1)?).ok()?)?;
+        Some((&entry.body, &entry.signatures))
+    }
+
+    pub(crate) fn held(&self) -> Option<u64> {
+        self.held
+    }
+
+    pub(crate) fn protected(&self) -> bool {
+        self.state.protected()
+    }
+
+    pub(crate) fn local_name(&self, key: &ActiveNodeKey) -> Option<NodeName> {
+        self.state.local_name(key)
+    }
+
+    pub(crate) fn verifies_node(
+        &self,
+        name: &NodeName,
+        message: &[u8],
+        signatures: &[crate::signed::MeshSignature],
+    ) -> bool {
+        !self.suspended() && self.state.verifies_node(name, message, signatures)
+    }
+
     pub fn serial(&self) -> u64 {
         self.entries.len() as u64
     }
@@ -304,7 +342,7 @@ impl Log {
         Ok(Verified { change, digest })
     }
 
-    fn accept(&mut self, verified: Verified, body: Box<[u8]>) {
+    fn accept(&mut self, verified: Verified, body: Box<[u8]>, signatures: Box<[u8]>) {
         let change = verified.change;
         self.state = change.state;
         self.entries.push(Entry {
@@ -312,6 +350,7 @@ impl Log {
             issued: change.issued,
             summary: change.summary,
             body,
+            signatures,
         });
     }
 
@@ -331,6 +370,7 @@ impl Log {
                     digest: entry.digest.clone(),
                 },
                 entry.body.clone(),
+                entry.signatures.clone(),
             );
         }
         if self.entries[serial as usize - 1].digest == digest(body) {
@@ -357,7 +397,7 @@ impl Log {
                         serial,
                         source: Box::new(source),
                     })?;
-            log.accept(verified, body);
+            log.accept(verified, body, signatures);
         }
         for pair in stored.forks {
             log.competing(pair.serial, &pair.body, &pair.signatures)?;
@@ -396,7 +436,7 @@ impl Log {
             digest: &log.anchor,
         }
         .run(context)?;
-        log.accept(verified, body.into());
+        log.accept(verified, body.into(), signatures.into());
         Ok(log)
     }
 
@@ -463,7 +503,7 @@ impl Log {
             signatures,
         }
         .run(context)?;
-        self.accept(verified, body.into());
+        self.accept(verified, body.into(), signatures.into());
         self.uncertain = false;
         Ok(())
     }
@@ -741,7 +781,23 @@ mod tests {
             &signatures(&keys, &first, &[0, 1, 2]),
         )
         .expect("found");
-        assert_eq!(log.activate(local).expect("enrolled").sign_keys().len(), 2);
+        let active = log.activate(local).expect("enrolled");
+        assert_eq!(active.sign_keys().len(), 2);
+        let name = NodeName::parse("first").expect("name");
+        let message = b"pqp-v1 handshake\ninitiator\nfirst\nexample";
+        let proof = |key: &crate::shipped::SignKey| signed::MeshSignature {
+            key: crate::name::KeyName::parse("node/first").expect("name"),
+            version: version(&key.public_key()),
+            form: crate::name::SignatureForm::Pqp,
+            value: key.sign(message).expect("sign"),
+        };
+        let mut proofs: Vec<_> = active.sign_keys().iter().map(proof).collect();
+        assert!(log.verifies_node(&name, message, &proofs));
+        assert!(!log.verifies_node(&name, b"other", &proofs));
+        assert!(!log.verifies_node(&name, message, &proofs[..1]));
+        proofs.push(proof(&active.sign_keys()[0]));
+        assert!(!log.verifies_node(&name, message, &proofs));
+        proofs.pop();
         let second = format!(
             "format=1\nserial=2\nissued='2026-12-20T01:00:00Z'\nprevious='{}'\n",
             log.digest()
@@ -782,6 +838,7 @@ mod tests {
         );
         assert!(Log::read(&context).expect("held").suspended());
         assert!(log.activate(load()).is_err());
+        assert!(!log.verifies_node(&name, message, &proofs));
         let ban = format!("{second}ban=['ed25519']");
         log.append(
             &context,
@@ -792,6 +849,10 @@ mod tests {
         )
         .expect("resolve");
         let mut restored = Log::read(&context).expect("reload");
+        proofs[0].value[0] ^= 1;
+        assert!(restored.verifies_node(&name, message, &proofs));
+        assert!(restored.verifies_node(&name, message, &proofs[1..]));
+        assert!(!restored.verifies_node(&name, message, &proofs[..1]));
         let active = restored.activate(load()).expect("eligible");
         assert_eq!(active.sign_keys().len(), 1);
         assert_eq!(active.sign_keys()[0].algorithm(), SignAlgorithm::MlDsa65);

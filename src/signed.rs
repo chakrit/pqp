@@ -2,6 +2,8 @@
 //! "Signed bytes" and "Mesh signature").
 
 use crate::name::{KeyName, SignatureForm, VersionId};
+use base64ct::{Base64, Encoding};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
 /// What a signature is over: the kind of payload it signs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,11 +38,47 @@ pub fn bytes(kind: Kind, payload: &[u8]) -> Box<[u8]> {
 }
 
 /// One signature over a pqp message by one version of a key.
+#[derive(Deserialize)]
+#[serde(try_from = "EncodedSignature")]
 pub struct MeshSignature {
     pub key: KeyName,
     pub version: VersionId,
     pub form: SignatureForm,
     pub value: Box<[u8]>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EncodedSignature {
+    key: String,
+    version: String,
+    form: String,
+    value: String,
+}
+
+impl TryFrom<EncodedSignature> for MeshSignature {
+    type Error = &'static str;
+    fn try_from(value: EncodedSignature) -> Result<Self, Self::Error> {
+        Ok(Self {
+            key: KeyName::parse(&value.key).map_err(|_| "invalid key")?,
+            version: VersionId::parse(&value.version).map_err(|_| "invalid version")?,
+            form: SignatureForm::parse(&value.form).map_err(|_| "invalid form")?,
+            value: Base64::decode_vec(&value.value)
+                .map_err(|_| "invalid signature")?
+                .into_boxed_slice(),
+        })
+    }
+}
+
+impl Serialize for MeshSignature {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut object = serializer.serialize_struct("MeshSignature", 4)?;
+        object.serialize_field("key", self.key.as_str())?;
+        object.serialize_field("version", self.version.as_str())?;
+        object.serialize_field("form", self.form.label())?;
+        object.serialize_field("value", &Base64::encode_string(&self.value))?;
+        object.end()
+    }
 }
 
 #[cfg(test)]

@@ -3,8 +3,10 @@
 
 mod append_fleet_statement;
 mod clear_held_statement;
+mod dial_node;
 mod directory;
 mod hold_fleet_statement;
+mod listen_for_nodes;
 mod make_state_directories;
 mod read_fleet;
 mod write_anchor;
@@ -13,7 +15,9 @@ mod write_statement_draft;
 
 pub use append_fleet_statement::AppendFleetStatement;
 pub use clear_held_statement::ClearHeldStatement;
+pub use dial_node::{DialNode, Purpose};
 pub use hold_fleet_statement::{Destination, HoldFleetStatement};
+pub use listen_for_nodes::{ListenForNodes, Listener, Slot, Slots};
 pub use make_state_directories::{MakeStateDirectories, Writer};
 pub use read_fleet::{Pair, StoredFleet, read_fleet, read_node_key};
 pub use write_anchor::WriteAnchor;

@@ -12,6 +12,7 @@ use pqp::shipped::{NodeKey, SignAlgorithm, Verdict, verify};
 use pqp::signed::{self, Kind};
 use std::fs;
 use std::process::Command;
+use zeroize::Zeroizing;
 
 struct Fixture {
     label: &'static str,
@@ -181,8 +182,9 @@ fn x_wing_private_key_round_trips_through_32_bytes() {
     let (private, public) = XWing::gen_keypair();
     let info = b"pqp-v1 answer";
 
-    let bytes = private.to_bytes();
-    let restored = <XWing as Kem>::PrivateKey::from_bytes(&bytes).expect("32 bytes");
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    private.write_exact(bytes.as_mut_slice());
+    let restored = <XWing as Kem>::PrivateKey::from_bytes(bytes.as_slice()).expect("32 bytes");
     let (encapsulated, ciphertext) = hpke::single_shot_seal::<ChaCha20Poly1305, HkdfSha256, XWing>(
         &OpModeS::Base,
         &public,
@@ -201,7 +203,6 @@ fn x_wing_private_key_round_trips_through_32_bytes() {
     )
     .expect("open with the restored key");
 
-    assert_eq!(bytes.len(), 32);
     assert_eq!(XWing::sk_to_pk(&restored).to_bytes(), public.to_bytes());
     assert_eq!(opened, b"plain");
 }
@@ -234,12 +235,17 @@ fn header(algorithm: SignAlgorithm) -> &'static [u8] {
 #[test]
 #[ignore = "starts openssl; runs in the contract job"]
 fn openssl_verifies_a_node_key_signature() {
-    let node_key = NodeKey::generate(&[
+    let algorithms = [
         SignAlgorithm::Ed25519,
         SignAlgorithm::MlDsa65,
         SignAlgorithm::SlhDsaSha2128s,
-    ])
-    .expect("generate");
+    ];
+    let node_key = NodeKey::generate(&algorithms).expect("generate");
+    let eligible = node_key.signing_public_keys();
+    let active = node_key.activate(&eligible).expect("activate all versions");
+    let sign_keys = active.sign_keys();
+    assert_eq!(sign_keys.len(), algorithms.len());
+
     let temporary = tempfile::tempdir().expect("temporary directory");
     let directory = temporary
         .path()
@@ -250,8 +256,11 @@ fn openssl_verifies_a_node_key_signature() {
     fs::write(&message_path, &message).expect("write message");
     let path = std::env::var_os("PATH").expect("PATH");
 
-    for sign_key in node_key.sign_keys() {
-        let algorithm = sign_key.algorithm();
+    for algorithm in algorithms {
+        let sign_key = sign_keys
+            .iter()
+            .find(|key| key.algorithm() == algorithm)
+            .expect("active signing version");
         let public_path = directory.join(format!("{}.pub.der", algorithm.label()));
         let signature_path = directory.join(format!("{}.sig", algorithm.label()));
         let der = [header(algorithm), &sign_key.public_key()].concat();

@@ -49,18 +49,18 @@ mod tests {
     use super::*;
     use crate::shipped::{NodeKey, SignAlgorithm};
     use std::fs;
-    use std::path::PathBuf;
-
-    fn state_directory(temporary: &tempfile::TempDir) -> PathBuf {
-        temporary
-            .path()
-            .canonicalize()
-            .expect("canonical temporary directory")
-    }
+    use zeroize::Zeroizing;
 
     fn context_in(temporary: &tempfile::TempDir) -> Context {
+        let directory = temporary
+            .path()
+            .canonicalize()
+            .expect("canonical temporary directory");
+        fs::set_permissions(&directory, Permissions::from_mode(0o700))
+            .expect("restrict state directory");
+
         Context {
-            state_directory: state_directory(temporary).into(),
+            state_directory: directory.into(),
         }
     }
 
@@ -73,24 +73,31 @@ mod tests {
     fn creates_node_key_in_the_state_directory_with_mode_0600() {
         let temporary = tempfile::tempdir().expect("temporary directory");
         let context = context_in(&temporary);
+        let directory_mode = fs::metadata(&context.state_directory)
+            .expect("state directory metadata")
+            .permissions()
+            .mode();
+        assert_eq!(directory_mode & 0o7777, 0o700);
+
         let unit = WriteNodeKey {
             node_key: serialized(),
         };
 
         unit.run(&context).expect("write");
 
-        let path = state_directory(&temporary).join("node.key");
+        let path = context.state_directory.join("node.key");
         assert!(path.is_file());
         let mode = fs::metadata(&path).expect("metadata").permissions().mode();
         assert_eq!(mode & 0o7777, 0o600);
-        assert_eq!(fs::read(&path).expect("read"), unit.node_key.as_bytes());
+        let stored = Zeroizing::new(fs::read(&path).expect("read"));
+        assert!(stored.as_slice() == unit.node_key.as_bytes());
     }
 
     #[test]
     fn never_overwrites_an_existing_node_key() {
         let temporary = tempfile::tempdir().expect("temporary directory");
         let context = context_in(&temporary);
-        let path = state_directory(&temporary).join("node.key");
+        let path = context.state_directory.join("node.key");
         fs::write(&path, b"existing").expect("write the existing file");
         let unit = WriteNodeKey {
             node_key: serialized(),
@@ -99,6 +106,7 @@ mod tests {
         let written = unit.run(&context);
 
         assert!(matches!(written, Err(Error::NodeKeyExists(found)) if found == path));
-        assert_eq!(fs::read(&path).expect("read"), b"existing");
+        let stored = Zeroizing::new(fs::read(&path).expect("read"));
+        assert!(stored.as_slice() == b"existing");
     }
 }

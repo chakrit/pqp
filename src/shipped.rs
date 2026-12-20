@@ -5,7 +5,7 @@ mod node_key;
 mod seal;
 mod verify;
 
-pub use node_key::{NodeKey, SerializedNodeKey, SignKey};
+pub use node_key::{ActiveNodeKey, NodeKey, SerializedNodeKey, SignKey, SigningPublicKey};
 pub use seal::{Opened, SealKey, SealPublicKey, seal};
 pub use verify::{Verdict, verify};
 
@@ -29,8 +29,10 @@ pub enum Error {
     NoSign,
     #[error("node.key: {} appears in more than one [[sign]]", .0.label())]
     RepeatedLabel(SignAlgorithm),
-    #[error("node.key: {0:?} is not a shipped signature label")]
-    UnknownLabel(Box<str>),
+    #[error("node.key: unknown sign.algorithm")]
+    UnknownLabel,
+    #[error("node.key: missing or mismatched enrolled signing key")]
+    EnrollmentMismatch,
     #[error("node.key: the {} secret has the wrong length", .0.label())]
     SecretLength(SignAlgorithm),
     #[error("node.key: the {} secret does not match its public key", .0.label())]

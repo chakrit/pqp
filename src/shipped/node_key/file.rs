@@ -78,6 +78,7 @@ impl NodeKey {
 
 /// The shape serde reads; `NodeKey::parse` checks the rest.
 #[derive(Default, Deserialize, Serialize)]
+#[cfg_attr(test, derive(PartialEq))]
 #[serde(default, deny_unknown_fields)]
 struct File {
     format: u32,
@@ -86,6 +87,7 @@ struct File {
 }
 
 #[derive(Default, Deserialize, Serialize)]
+#[cfg_attr(test, derive(PartialEq))]
 #[serde(default, deny_unknown_fields)]
 struct SignEntry {
     algorithm: String,
@@ -93,6 +95,7 @@ struct SignEntry {
 }
 
 #[derive(Default, Deserialize, Serialize)]
+#[cfg_attr(test, derive(PartialEq))]
 #[serde(default, deny_unknown_fields)]
 struct SealEntry {
     algorithm: String,
@@ -101,6 +104,7 @@ struct SealEntry {
 
 /// A secret as base64, wiped when dropped.
 #[derive(Default, Deserialize, Serialize)]
+#[cfg_attr(test, derive(PartialEq))]
 #[serde(transparent)]
 struct EncodedSecret(String);
 
@@ -114,7 +118,7 @@ fn sign_algorithm(text: &str) -> Result<SignAlgorithm, Error> {
     AlgorithmLabel::parse(text)
         .ok()
         .and_then(|label| SignAlgorithm::from_label(&label))
-        .ok_or_else(|| Error::UnknownLabel(text.into()))
+        .ok_or(Error::UnknownLabel)
 }
 
 fn decode(text: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
@@ -139,58 +143,58 @@ mod tests {
 
     const ED25519_RFC_8032_TEST_1: &str = "nWGxne/9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A=";
 
-    fn b64(secret: &[u8]) -> String {
-        Base64::encode_string(secret)
+    fn b64(secret: &[u8]) -> Zeroizing<String> {
+        Zeroizing::new(Base64::encode_string(secret))
     }
 
-    fn sign_entry(algorithm: &str, secret: &str) -> String {
-        format!("[[sign]]\nalgorithm = \"{algorithm}\"\nsecret = \"{secret}\"\n\n")
+    fn sign_entry(algorithm: &str, secret: &str) -> Zeroizing<String> {
+        Zeroizing::new(format!(
+            "[[sign]]\nalgorithm = \"{algorithm}\"\nsecret = \"{secret}\"\n\n"
+        ))
     }
 
-    fn seal_entry(algorithm: &str, secret: &str) -> String {
-        format!("[seal]\nalgorithm = \"{algorithm}\"\nsecret = \"{secret}\"\n")
+    fn seal_entry(algorithm: &str, secret: &str) -> Zeroizing<String> {
+        Zeroizing::new(format!(
+            "[seal]\nalgorithm = \"{algorithm}\"\nsecret = \"{secret}\"\n"
+        ))
     }
 
-    fn ed25519() -> String {
+    fn ed25519() -> Zeroizing<String> {
         sign_entry("ed25519", ED25519_RFC_8032_TEST_1)
     }
 
-    fn ml_dsa_65() -> String {
+    fn ml_dsa_65() -> Zeroizing<String> {
         sign_entry("ml-dsa-65", &b64(&[1; 32]))
     }
 
-    fn x_wing() -> String {
+    fn x_wing() -> Zeroizing<String> {
         seal_entry("x-wing", &b64(&[2; 32]))
     }
 
     /// The example in "`node.key`", with the default sign labels.
-    fn example() -> String {
-        format!("format = 1\n\n{}{}{}", ed25519(), ml_dsa_65(), x_wing())
+    fn example() -> Zeroizing<String> {
+        Zeroizing::new(["format = 1\n\n", &ed25519(), &ml_dsa_65(), &x_wing()].concat())
     }
 
     #[test]
     fn parse_reads_the_example_and_derives_public_keys() {
         let node_key = NodeKey::parse(&example()).expect("the example parses");
 
-        let algorithms: Vec<_> = node_key
-            .sign_keys()
-            .iter()
-            .map(SignKey::algorithm)
-            .collect();
+        let keys = node_key.signing_public_keys();
+        let algorithms: Vec<_> = keys.iter().map(|(algorithm, _)| *algorithm).collect();
         assert_eq!(algorithms, [SignAlgorithm::Ed25519, SignAlgorithm::MlDsa65]);
         // RFC 8032 section 7.1, TEST 1: the public key of this secret.
         assert_eq!(
-            Base64::encode_string(&node_key.sign_keys()[0].public_key()),
+            Base64::encode_string(&keys[0].1),
             "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
         );
     }
 
     #[test]
     fn parse_refuses_a_format_other_than_1() {
-        let body = format!("{}{}", ed25519(), x_wing());
-
         for format in ["format = 2\n", "format = 0\n", ""] {
-            let parsed = NodeKey::parse(&format!("{format}{body}"));
+            let text = Zeroizing::new([format, &ed25519(), &x_wing()].concat());
+            let parsed = NodeKey::parse(&text);
 
             assert!(matches!(parsed, Err(Error::Format)), "{format:?}");
         }
@@ -199,41 +203,59 @@ mod tests {
     #[test]
     fn parse_refuses_an_unknown_field() {
         let texts = [
-            format!("format = 1\nextra = 1\n{}{}", ed25519(), x_wing()),
-            format!("format = 1\n{}extra = 1\n{}", ed25519(), x_wing()),
-            format!("format = 1\n{}{}extra = 1\n", ed25519(), x_wing()),
-            format!("format = 1\n{}{}[other]\n", ed25519(), x_wing()),
+            Zeroizing::new(["format = 1\nextra = 1\n", &ed25519(), &x_wing()].concat()),
+            Zeroizing::new(["format = 1\n", &ed25519(), "extra = 1\n", &x_wing()].concat()),
+            Zeroizing::new(["format = 1\n", &ed25519(), &x_wing(), "extra = 1\n"].concat()),
+            Zeroizing::new(["format = 1\n", &ed25519(), &x_wing(), "[other]\n"].concat()),
         ];
 
         for text in texts {
-            assert!(matches!(NodeKey::parse(&text), Err(Error::Shape)), "{text}");
+            assert!(matches!(NodeKey::parse(&text), Err(Error::Shape)));
         }
     }
 
     #[test]
     fn malformed_node_key_diagnostics_do_not_reveal_secret_text() {
         let secret_text = "secret-material-marker";
-        let text = format!(
+        let text = Zeroizing::new(format!(
             "format = 1\n[[sign]]\nalgorithm = \"ed25519\"\nsecret = {secret_text}\n{}",
-            x_wing()
-        );
+            *x_wing()
+        ));
 
         let error = NodeKey::parse(&text).err().expect("malformed TOML");
 
-        assert!(!error.to_string().contains(secret_text));
+        assert!(!format!("{error} {error:?}").contains(secret_text));
     }
 
     #[test]
-    fn parse_refuses_an_inconsistent_slh_dsa_secret() {
+    fn parse_defers_slh_dsa_consistency_checks_until_activation() {
         let stored = sign_entry("slh-dsa-sha2-128s", &b64(&[3; 64]));
-        let text = format!("format = 1\n{stored}{}", x_wing());
+        let text = Zeroizing::new(["format = 1\n", &stored, &ed25519(), &x_wing()].concat());
+        let load = || NodeKey::parse(&text).expect("structurally valid");
+        let key = load();
+        let eligible = key.signing_public_keys();
 
-        let parsed = NodeKey::parse(&text);
-
+        let active = key.activate(&eligible[1..]).expect("eligible key");
+        let [only] = active.sign_keys() else {
+            panic!("one eligible version")
+        };
+        assert_eq!(only.algorithm(), SignAlgorithm::Ed25519);
+        assert!(only.sign(b"message").is_ok());
         assert!(matches!(
-            parsed,
+            load().activate(&eligible),
             Err(Error::InconsistentSecret(SignAlgorithm::SlhDsaSha2128s))
         ));
+    }
+
+    #[test]
+    fn unknown_sign_algorithm_diagnostics_do_not_echo_the_label() {
+        let marker = "secret-material-marker";
+        let stored = sign_entry(marker, ED25519_RFC_8032_TEST_1);
+        let text = Zeroizing::new(["format = 1\n", &stored, &x_wing()].concat());
+
+        let error = NodeKey::parse(&text).err().expect("unknown algorithm");
+
+        assert!(!format!("{error} {error:?}").contains(marker));
     }
 
     #[test]
@@ -244,15 +266,15 @@ mod tests {
 
         let loaded = NodeKey::parse(text).expect("the generated key parses");
 
-        assert_eq!(
-            loaded.sign_keys()[0].public_key(),
-            generated.sign_keys()[0].public_key()
-        );
+        let eligible = generated.signing_public_keys();
+        assert_eq!(loaded.signing_public_keys(), eligible);
+        assert!(loaded.activate(&eligible).is_ok());
     }
 
     #[test]
     fn parse_refuses_no_sign_version() {
-        let parsed = NodeKey::parse(&format!("format = 1\n{}", x_wing()));
+        let text = Zeroizing::new(["format = 1\n", &x_wing()].concat());
+        let parsed = NodeKey::parse(&text);
 
         assert!(matches!(parsed, Err(Error::NoSign)));
     }
@@ -260,12 +282,15 @@ mod tests {
     #[test]
     fn parse_refuses_a_label_twice() {
         let other_ml_dsa_65 = sign_entry("ml-dsa-65", &b64(&[4; 32]));
-        let text = format!(
-            "format = 1\n{}{}{}{}",
-            ml_dsa_65(),
-            ed25519(),
-            other_ml_dsa_65,
-            x_wing()
+        let text = Zeroizing::new(
+            [
+                "format = 1\n",
+                &ml_dsa_65(),
+                &ed25519(),
+                &other_ml_dsa_65,
+                &x_wing(),
+            ]
+            .concat(),
         );
 
         let parsed = NodeKey::parse(&text);
@@ -279,18 +304,12 @@ mod tests {
     #[test]
     fn parse_refuses_a_label_that_is_not_a_shipped_signature_label() {
         for label in ["rsa", "x-wing", "Ed25519", "ml-dsa-44", ""] {
-            let text = format!(
-                "format = 1\n{}{}",
-                sign_entry(label, &b64(&[1; 32])),
-                x_wing()
-            );
+            let entry = sign_entry(label, &b64(&[1; 32]));
+            let text = Zeroizing::new(["format = 1\n", &entry, &x_wing()].concat());
 
             let parsed = NodeKey::parse(&text);
 
-            assert!(
-                matches!(parsed, Err(Error::UnknownLabel(found)) if &*found == label),
-                "{label:?}"
-            );
+            assert!(matches!(parsed, Err(Error::UnknownLabel)));
         }
     }
 
@@ -304,9 +323,11 @@ mod tests {
 
         for (algorithm, stored) in table {
             for length in [stored - 1, stored + 1, 0] {
-                let entry = sign_entry(algorithm.label(), &b64(&vec![1; length]));
+                let bytes = Zeroizing::new(vec![1; length]);
+                let entry = sign_entry(algorithm.label(), &b64(&bytes));
+                let text = Zeroizing::new(["format = 1\n", &entry, &x_wing()].concat());
 
-                let parsed = NodeKey::parse(&format!("format = 1\n{entry}{}", x_wing()));
+                let parsed = NodeKey::parse(&text);
 
                 assert!(
                     matches!(parsed, Err(Error::SecretLength(found)) if found == algorithm),
@@ -322,22 +343,25 @@ mod tests {
         let seals = [
             seal_entry("x25519", &b64(&[2; 32])),
             seal_entry("X-Wing", &b64(&[2; 32])),
-            String::new(),
+            Zeroizing::new(String::new()),
         ];
 
         for seal in seals {
-            let parsed = NodeKey::parse(&format!("format = 1\n{}{seal}", ed25519()));
+            let text = Zeroizing::new(["format = 1\n", &ed25519(), &seal].concat());
+            let parsed = NodeKey::parse(&text);
 
-            assert!(matches!(parsed, Err(Error::SealAlgorithm)), "{seal:?}");
+            assert!(matches!(parsed, Err(Error::SealAlgorithm)));
         }
     }
 
     #[test]
     fn parse_refuses_a_seal_secret_of_the_wrong_length() {
         for length in [31, 33, 0] {
-            let seal = seal_entry("x-wing", &b64(&vec![2; length]));
+            let bytes = Zeroizing::new(vec![2; length]);
+            let seal = seal_entry("x-wing", &b64(&bytes));
+            let text = Zeroizing::new(["format = 1\n", &ed25519(), &seal].concat());
 
-            let parsed = NodeKey::parse(&format!("format = 1\n{}{seal}", ed25519()));
+            let parsed = NodeKey::parse(&text);
 
             assert!(matches!(parsed, Err(Error::SealSecretLength)), "{length}");
         }
@@ -348,15 +372,12 @@ mod tests {
         let sign = sign_entry("ed25519", "not base64!");
         let seal = seal_entry("x-wing", "not base64!");
         let texts = [
-            format!("format = 1\n{sign}{}", x_wing()),
-            format!("format = 1\n{}{seal}", ed25519()),
+            Zeroizing::new(["format = 1\n", &sign, &x_wing()].concat()),
+            Zeroizing::new(["format = 1\n", &ed25519(), &seal].concat()),
         ];
 
         for text in texts {
-            assert!(
-                matches!(NodeKey::parse(&text), Err(Error::Base64)),
-                "{text}"
-            );
+            assert!(matches!(NodeKey::parse(&text), Err(Error::Base64)));
         }
     }
 
@@ -367,8 +388,8 @@ mod tests {
         let serialized = node_key.serialize().expect("serialize");
 
         let text = std::str::from_utf8(serialized.as_bytes()).expect("UTF-8");
-        let written: toml::Table = toml::from_str(text).expect("TOML");
-        let expected: toml::Table = toml::from_str(&example()).expect("TOML");
-        assert_eq!(written, expected);
+        let written: File = toml::from_str(text).expect("TOML");
+        let expected: File = toml::from_str(&example()).expect("TOML");
+        assert!(written == expected);
     }
 }

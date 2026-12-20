@@ -12,7 +12,9 @@ use ml_dsa::{ExpandedSigningKey as MlDsaKey, MlDsa65, Seed as MlDsaSeed};
 use slh_dsa::{Sha2_128s, SigningKey as SlhDsaKey};
 use zeroize::Zeroizing;
 
-use super::{Error, SealKey, SignAlgorithm};
+use super::{Error, SealKey, SealPublicKey, SignAlgorithm};
+
+pub type SigningPublicKey = (SignAlgorithm, Box<[u8]>);
 
 /// The only private key pqp holds: one or more sign versions, at most one per label, and
 /// one seal key. Its secrets wipe themselves when dropped, and it cannot be printed.
@@ -22,6 +24,32 @@ pub struct NodeKey {
 }
 
 impl NodeKey {
+    /// Match the whole enrollment before attempting any private operation.
+    pub fn activate(self, eligible: &[SigningPublicKey]) -> Result<ActiveNodeKey, Error> {
+        let algorithms: Vec<_> = eligible.iter().map(|(algorithm, _)| *algorithm).collect();
+        check_sign_algorithms(&algorithms)?;
+        let sign: Box<[_]> = self
+            .sign
+            .into_vec()
+            .into_iter()
+            .filter(|key| algorithms.contains(&key.algorithm()))
+            .collect();
+        if sign.len() != eligible.len()
+            || !sign
+                .iter()
+                .all(|key| eligible.contains(&(key.algorithm(), key.public_key())))
+        {
+            return Err(Error::EnrollmentMismatch);
+        }
+        for key in &sign {
+            key.check_consistency()?;
+        }
+        Ok(ActiveNodeKey {
+            sign,
+            seal: self.seal,
+        })
+    }
+
     /// Draws every secret from the system's random source ("Creating it"). Panics if that
     /// source fails while making the `slh-dsa-sha2-128s` key: that crate's key generation
     /// takes only an infallible generator.
@@ -37,7 +65,19 @@ impl NodeKey {
         Ok(Self { sign, seal })
     }
 
-    /// The sign versions, in the order they were chosen or stored.
+    pub fn signing_public_keys(&self) -> Box<[SigningPublicKey]> {
+        self.sign
+            .iter()
+            .map(|key| (key.algorithm(), key.public_key()))
+            .collect()
+    }
+
+    pub fn seal_public_key(&self) -> &SealPublicKey {
+        self.seal.public_key()
+    }
+}
+
+impl ActiveNodeKey {
     pub fn sign_keys(&self) -> &[SignKey] {
         &self.sign
     }
@@ -45,6 +85,11 @@ impl NodeKey {
     pub fn seal_key(&self) -> &SealKey {
         &self.seal
     }
+}
+
+pub struct ActiveNodeKey {
+    sign: Box<[SignKey]>,
+    seal: SealKey,
 }
 
 /// At least one sign version, and each label at most once ("`node.key`").
@@ -110,18 +155,24 @@ impl SignKey {
             }
             SignAlgorithm::SlhDsaSha2128s => {
                 let key = SlhDsaKey::<Sha2_128s>::try_from(secret).map_err(|_| wrong_length)?;
-                let challenge = b"pqp node key validation";
-                let signature = key
-                    .try_sign_with_rng(&mut SysRng, challenge)
-                    .map_err(|_| Error::Sign)?;
-                key.verifying_key()
-                    .verify(challenge, &signature)
-                    .map_err(|_| Error::InconsistentSecret(algorithm))?;
                 Secret::SlhDsaSha2128s(Box::new(key))
             }
         };
 
         Ok(Self(secret))
+    }
+
+    fn check_consistency(&self) -> Result<(), Error> {
+        let Secret::SlhDsaSha2128s(key) = &self.0 else {
+            return Ok(());
+        };
+        let challenge = b"pqp node key validation";
+        let signature = key
+            .try_sign_with_rng(&mut SysRng, challenge)
+            .map_err(|_| Error::Sign)?;
+        key.verifying_key()
+            .verify(challenge, &signature)
+            .map_err(|_| Error::InconsistentSecret(self.algorithm()))
     }
 
     pub fn algorithm(&self) -> SignAlgorithm {
@@ -167,6 +218,24 @@ mod tests {
 
     const MESSAGE: &[u8] = b"pqp-v1 statement\nnode key test";
 
+    #[test]
+    fn activation_requires_every_eligible_key() {
+        use SignAlgorithm::{Ed25519, MlDsa65};
+        let generate = || NodeKey::generate(&[Ed25519]).expect("generate");
+        let key = generate();
+        let required = key.signing_public_keys();
+
+        assert!(generate().activate(&[]).is_err());
+        assert!(generate().activate(&required).is_err());
+        let [ed] = required.as_ref() else {
+            panic!("one key")
+        };
+        assert!(
+            key.activate(&[ed.clone(), (MlDsa65, Box::new([0; 1952]))])
+                .is_err()
+        );
+    }
+
     fn hex(text: &str) -> Vec<u8> {
         (0..text.len())
             .step_by(2)
@@ -179,7 +248,7 @@ mod tests {
         verify(&label, &key.public_key(), message, signature)
     }
 
-    fn only_sign_key(node_key: &NodeKey) -> &SignKey {
+    fn only_sign_key(node_key: &ActiveNodeKey) -> &SignKey {
         let [sign_key] = node_key.sign_keys() else {
             panic!("expected one sign version");
         };
@@ -196,9 +265,9 @@ mod tests {
         let node_key = NodeKey::generate(&chosen).expect("generate");
 
         let algorithms: Vec<_> = node_key
-            .sign_keys()
+            .signing_public_keys()
             .iter()
-            .map(SignKey::algorithm)
+            .map(|(algorithm, _)| *algorithm)
             .collect();
         assert_eq!(algorithms, chosen);
     }
@@ -231,8 +300,12 @@ mod tests {
         let first = NodeKey::generate(&chosen).expect("generate");
         let second = NodeKey::generate(&chosen).expect("generate");
 
-        for (a, b) in first.sign_keys().iter().zip(second.sign_keys()) {
-            assert_ne!(a.public_key(), b.public_key(), "{}", a.algorithm().label());
+        for ((algorithm, a), (_, b)) in first
+            .signing_public_keys()
+            .iter()
+            .zip(second.signing_public_keys().iter())
+        {
+            assert_ne!(a, b, "{}", algorithm.label());
         }
     }
 
@@ -244,9 +317,9 @@ mod tests {
             NodeKey::generate(&[SignAlgorithm::Ed25519, SignAlgorithm::MlDsa65]).expect("generate");
 
         let lengths: Vec<_> = node_key
-            .sign_keys()
+            .signing_public_keys()
             .iter()
-            .map(|key| key.public_key().len())
+            .map(|(_, public)| public.len())
             .collect();
 
         assert_eq!(lengths, [32, 1952]);
@@ -257,7 +330,9 @@ mod tests {
 
     #[test]
     fn ed25519_signs_as_rfc_8032_test_1() {
-        let secret = hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+        let secret = Zeroizing::new(hex(
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        ));
         let public = hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
         let expected = hex(concat!(
             "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155",
@@ -276,7 +351,9 @@ mod tests {
     #[test]
     fn ml_dsa_65_signs_hedged() {
         let node_key = NodeKey::generate(&[SignAlgorithm::MlDsa65]).expect("generate");
-        let key = only_sign_key(&node_key);
+        let eligible = node_key.signing_public_keys();
+        let active = node_key.activate(&eligible).expect("activate");
+        let key = only_sign_key(&active);
 
         let first = key.sign(MESSAGE).expect("sign");
         let second = key.sign(MESSAGE).expect("sign");
@@ -290,7 +367,9 @@ mod tests {
     #[test]
     fn slh_dsa_sha2_128s_signs_hedged() {
         let node_key = NodeKey::generate(&[SignAlgorithm::SlhDsaSha2128s]).expect("generate");
-        let key = only_sign_key(&node_key);
+        let eligible = node_key.signing_public_keys();
+        let active = node_key.activate(&eligible).expect("activate");
+        let key = only_sign_key(&active);
 
         let first = key.sign(MESSAGE).expect("sign");
         let second = key.sign(MESSAGE).expect("sign");
@@ -305,7 +384,9 @@ mod tests {
     #[test]
     fn ed25519_signature_verifies_only_over_its_message() {
         let node_key = NodeKey::generate(&[SignAlgorithm::Ed25519]).expect("generate");
-        let key = only_sign_key(&node_key);
+        let eligible = node_key.signing_public_keys();
+        let active = node_key.activate(&eligible).expect("activate");
+        let key = only_sign_key(&active);
 
         let signature = key.sign(MESSAGE).expect("sign");
 
